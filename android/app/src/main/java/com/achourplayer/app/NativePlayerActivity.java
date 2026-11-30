@@ -69,6 +69,8 @@ public class NativePlayerActivity extends AppCompatActivity {
     private static final long MAX_RETRY_DELAY_MS = 5000L;
 
     private ExoPlayer player;
+    private io.github.abdallahmehiz.mpv.MPV mpvPlayer;
+    private String currentEngine = "exoplayer";
     private PlayerView playerView;
     private OkHttpDataSource.Factory httpFactory;
     private DefaultMediaSourceFactory mediaSourceFactory;
@@ -323,10 +325,28 @@ public class NativePlayerActivity extends AppCompatActivity {
                 }
             }
             String engine = options.optString("engine", "exoplayer");
+            currentEngine = engine;
             if ("mpv".equalsIgnoreCase(engine)) {
                 videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
                 audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
-                Log.d(DIAG_TAG, "[ACTIVITY_MPV_ENGINE_ACTIVE] MPV internal engine selected");
+                Log.d(DIAG_TAG, "[ACTIVITY_MPV_ENGINE_ACTIVE] Genuine libmpv engine selected");
+                try {
+                    if (mpvPlayer == null) {
+                        mpvPlayer = new io.github.abdallahmehiz.mpv.MPV();
+                        mpvPlayer.create(this);
+                        mpvPlayer.init();
+                    }
+                    mpvPlayer.command(new String[]{"loadfile", currentUrl});
+                } catch (Exception e) {
+                    Log.e(TAG, "MPV load error", e);
+                }
+            } else {
+                if (mpvPlayer != null) {
+                    try {
+                        mpvPlayer.destroy();
+                    } catch (Exception ignored) {}
+                    mpvPlayer = null;
+                }
             }
         } catch (Exception exception) {
             Log.w(TAG, "Could not parse playback options", exception);

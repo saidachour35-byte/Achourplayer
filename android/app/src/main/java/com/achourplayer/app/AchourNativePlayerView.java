@@ -97,6 +97,8 @@ public class AchourNativePlayerView extends FrameLayout {
     }
 
     private ExoPlayer player;
+    private io.github.abdallahmehiz.mpv.MPV mpvPlayer;
+    private String currentEngine = "exoplayer";
     private PlayerView playerView;
     private AspectRatioFrameLayout contentFrame;
     private boolean playerViewUsingTexture = false;
@@ -2183,10 +2185,36 @@ public class AchourNativePlayerView extends FrameLayout {
             }
 
             String engine = parsedOptions.optString("engine", "exoplayer");
+            currentEngine = engine;
             if ("mpv".equalsIgnoreCase(engine)) {
                 videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
                 audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
-                recordDiag("MPV_ENGINE_ACTIVE", "MPV internal engine selected (FFmpeg/libavcodec core)", true);
+                recordDiag("MPV_ENGINE_ACTIVE", "Genuine libmpv engine selected", true);
+                if (player != null) {
+                    try {
+                        player.stop();
+                        player.release();
+                    } catch (Exception ignored) {}
+                    player = null;
+                }
+                try {
+                    if (mpvPlayer == null) {
+                        mpvPlayer = new io.github.abdallahmehiz.mpv.MPV();
+                        mpvPlayer.create(getContext());
+                        mpvPlayer.init();
+                    }
+                    mpvPlayer.command(new String[]{"loadfile", trimmedUrl});
+                } catch (Exception e) {
+                    Log.e(DIAG_TAG, "MPV load error", e);
+                }
+                return;
+            } else {
+                if (mpvPlayer != null) {
+                    try {
+                        mpvPlayer.destroy();
+                    } catch (Exception ignored) {}
+                    mpvPlayer = null;
+                }
             }
 
         } catch (Exception ignored) {
