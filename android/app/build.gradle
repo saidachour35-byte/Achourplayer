@@ -22,6 +22,33 @@ android {
         targetCompatibility JavaVersion.VERSION_21
     }
 
+    packagingOptions {
+        pickFirst "lib/armeabi-v7a/libavcodec.so"
+        pickFirst "lib/arm64-v8a/libavcodec.so"
+        pickFirst "lib/x86/libavcodec.so"
+        pickFirst "lib/x86_64/libavcodec.so"
+        pickFirst "lib/armeabi-v7a/libavformat.so"
+        pickFirst "lib/arm64-v8a/libavformat.so"
+        pickFirst "lib/x86/libavformat.so"
+        pickFirst "lib/x86_64/libavformat.so"
+        pickFirst "lib/armeabi-v7a/libavutil.so"
+        pickFirst "lib/arm64-v8a/libavutil.so"
+        pickFirst "lib/x86/libavutil.so"
+        pickFirst "lib/x86_64/libavutil.so"
+        pickFirst "lib/armeabi-v7a/libswresample.so"
+        pickFirst "lib/arm64-v8a/libswresample.so"
+        pickFirst "lib/x86/libswresample.so"
+        pickFirst "lib/x86_64/libswresample.so"
+        pickFirst "lib/armeabi-v7a/libswscale.so"
+        pickFirst "lib/arm64-v8a/libswscale.so"
+        pickFirst "lib/x86/libswscale.so"
+        pickFirst "lib/x86_64/libswscale.so"
+        pickFirst "lib/armeabi-v7a/libmpv.so"
+        pickFirst "lib/arm64-v8a/libmpv.so"
+        pickFirst "lib/x86/libmpv.so"
+        pickFirst "lib/x86_64/libmpv.so"
+    }
+
     signingConfigs {
         release {
             def keystoreFile = file("release.keystore")
