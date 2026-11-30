@@ -322,6 +322,12 @@ public class NativePlayerActivity extends AppCompatActivity {
                     }
                 }
             }
+            String engine = options.optString("engine", "exoplayer");
+            if ("mpv".equalsIgnoreCase(engine)) {
+                videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
+                audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
+                Log.d(DIAG_TAG, "[ACTIVITY_MPV_ENGINE_ACTIVE] MPV internal engine selected");
+            }
         } catch (Exception exception) {
             Log.w(TAG, "Could not parse playback options", exception);
         }

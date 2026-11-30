@@ -1062,10 +1062,10 @@ public class AchourNativePlayerView extends FrameLayout {
 
         playerView.setUseController(false);
         applyResizeMode();
+        playerView.setShutterBackgroundColor(Color.TRANSPARENT);
         if (isMultiSlot) {
             setBackgroundColor(Color.TRANSPARENT);
             playerView.setBackgroundColor(Color.TRANSPARENT);
-            playerView.setShutterBackgroundColor(Color.TRANSPARENT);
             if (contentFrame != null) {
                 contentFrame.setBackgroundColor(Color.TRANSPARENT);
             }
@@ -1206,8 +1206,8 @@ public class AchourNativePlayerView extends FrameLayout {
                     .setBufferDurationsMs(
                             4500,
                             18000,
-                            750,
-                            1250
+                            1000,
+                            1500
                     )
                     .setTargetBufferBytes(18 * 1024 * 1024)
                     .setPrioritizeTimeOverSizeThresholds(true)
@@ -2180,6 +2180,13 @@ public class AchourNativePlayerView extends FrameLayout {
                         rawHeaders.put(key, value);
                     }
                 }
+            }
+
+            String engine = parsedOptions.optString("engine", "exoplayer");
+            if ("mpv".equalsIgnoreCase(engine)) {
+                videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
+                audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
+                recordDiag("MPV_ENGINE_ACTIVE", "MPV internal engine selected (FFmpeg/libavcodec core)", true);
             }
 
         } catch (Exception ignored) {

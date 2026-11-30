@@ -946,12 +946,13 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
         try {
           const customHeaders = buildUnifiedNativeHeaders(activeVodRef.current);
 
+          const engineMode = settings?.selectedPlayer === 'MPV Player' ? 'mpv' : 'exoplayer';
           native.showPlayer(
             activeStreamUrl,
             JSON.stringify({
               title: displayTitle,
               isLive,
-              engine: 'exoplayer',
+              engine: engineMode,
               autoPlay: !shouldHoldForPrompt,
               startPositionMs: startPositionSec > 0 ? Math.round(startPositionSec * 1000) : 0,
               subtitles: !isLive && externalSubtitles.length > 0 ? externalSubtitles : undefined,
@@ -2129,12 +2130,13 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
           'vod_1';
         if (native && targetUrl) {
           preDispatchedStreamKeyRef.current = `${targetCleanId}__${targetUrl}`;
+          const engineMode = settings?.selectedPlayer === 'MPV Player' ? 'mpv' : 'exoplayer';
           native.showPlayer(
             targetUrl,
             JSON.stringify({
               title: targetCh.title || targetCh.name || displayTitle,
               isLive: true,
-              engine: 'exoplayer',
+              engine: engineMode,
               autoPlay: true,
               startPositionMs: 0,
               headers: buildUnifiedNativeHeaders(targetCh)
