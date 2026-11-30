@@ -80,9 +80,11 @@ public class AchourRenderersFactory extends NextRenderersFactory {
 
         setEnableDecoderFallback(true);
 
-        // Disable float PCM on API <= 25 (Fire OS 6 / Android 7.1) to avoid OMX/AudioTrack resampling glitches
+        // Disable float PCM & AudioTrack.setPlaybackParams on API <= 25 (Fire OS 6 / Android 7.1)
+        // to avoid MTK OMX/AudioTrack resampling glitches and audio clock stalls.
         if (Build.VERSION.SDK_INT <= 25) {
             setEnableAudioFloatOutput(false);
+            setEnableAudioTrackPlaybackParams(false);
         }
 
         // Only elevate extension renderers globally when VIDEO itself escalated to FFmpeg/dav1d.
@@ -116,6 +118,20 @@ public class AchourRenderersFactory extends NextRenderersFactory {
                         && ffmpegReady
                         && (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(mimeType)
                         || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(mimeType))
+                        && FfmpegLibrary.supportsFormat(mimeType)) {
+                    return Collections.emptyList();
+                }
+
+                // 1b. On Fire OS 6 / API <= 27 (AFTMM), route AC3/E-AC3/DTS to NextLib FFmpeg when
+                //     supported so channels don't go silent on broken HDMI passthrough or OMX.MTK.AUDIO.
+                if (legacyFireOs6OrOlder
+                        && !requiresSecureDecoder
+                        && ffmpegReady
+                        && (MimeTypes.AUDIO_AC3.equalsIgnoreCase(mimeType)
+                        || MimeTypes.AUDIO_E_AC3.equalsIgnoreCase(mimeType)
+                        || MimeTypes.AUDIO_E_AC3_JOC.equalsIgnoreCase(mimeType)
+                        || MimeTypes.AUDIO_DTS.equalsIgnoreCase(mimeType)
+                        || MimeTypes.AUDIO_DTS_HD.equalsIgnoreCase(mimeType))
                         && FfmpegLibrary.supportsFormat(mimeType)) {
                     return Collections.emptyList();
                 }
@@ -210,12 +226,13 @@ public class AchourRenderersFactory extends NextRenderersFactory {
             boolean enableAudioTrackPlaybackParams
     ) {
         boolean safeFloat = enableFloatOutput && Build.VERSION.SDK_INT >= 26;
+        boolean safePlaybackParams = enableAudioTrackPlaybackParams && Build.VERSION.SDK_INT >= 26;
         if (!forcePcmAudioOutput) {
-            return super.buildAudioSink(context, safeFloat, enableAudioTrackPlaybackParams);
+            return super.buildAudioSink(context, safeFloat, safePlaybackParams);
         }
         return new DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(false)
-                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setEnableAudioTrackPlaybackParams(safePlaybackParams)
                 .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
                 .build();
     }

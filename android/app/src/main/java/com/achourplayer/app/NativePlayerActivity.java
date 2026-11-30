@@ -55,6 +55,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     private static final String TAG = "NativePlayerActivity";
     private static final String DIAG_TAG = "AchourLiveDiag";
     private static final int TS_SEARCH_BYTES = 1024 * 188;
+    private static final int LIVE_TS_SEARCH_BYTES = 600 * 188;
 
     public static final String EXTRA_URL = "achour.extra.URL";
     public static final String EXTRA_OPTIONS = "achour.extra.OPTIONS";
@@ -80,9 +81,12 @@ public class NativePlayerActivity extends AppCompatActivity {
     private boolean retryScheduled = false;
     private boolean needsDecoderRebuildOnRetry = false;
     private int videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
+    private int builtVideoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
     private int audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
     private boolean audioRecoveryScheduled = false;
     private boolean videoRecoveryScheduled = false;
+    private boolean secondarySilentAudioCheckScheduled = false;
+    private boolean proactiveLowResSwSwitchScheduled = false;
     private boolean hasReachedReadyForCurrentMedia = false;
     private String cachedAudioCodec = "";
     private String cachedAudioDecoderName = "";
@@ -155,17 +159,28 @@ public class NativePlayerActivity extends AppCompatActivity {
                     if (g.isSupported()) anySupported = true;
                 }
                 if (audioGroupCount == 0) {
+                    if (!secondarySilentAudioCheckScheduled) {
+                        secondarySilentAudioCheckScheduled = true;
+                        mainHandler.postDelayed(this, 1500L);
+                    }
                     return;
                 }
+                Format activeAudioFmt = null;
+                try {
+                    activeAudioFmt = player.getAudioFormat();
+                } catch (Exception ignored) {
+                }
+                boolean selectedButNoActiveFormat = anySelected && activeAudioFmt == null;
                 boolean noDecoderForActiveCodec = anySelected
                         && cachedAudioCodec != null
                         && !cachedAudioCodec.isEmpty()
                         && (cachedAudioDecoderName == null || cachedAudioDecoderName.isEmpty());
-                if (!anySelected || !anySupported || noDecoderForActiveCodec) {
+                if (!anySelected || !anySupported || selectedButNoActiveFormat || noDecoderForActiveCodec) {
                     triggerAudioFallbackRecovery(
                             "SILENT_OR_UNSUPPORTED_AUDIO_TRACK(groups=" + audioGroupCount
                                     + ",selected=" + anySelected
                                     + ",supported=" + anySupported
+                                    + ",activeFmt=" + (activeAudioFmt != null)
                                     + ",codec=" + cachedAudioCodec
                                     + ",aDec=" + cachedAudioDecoderName + ")"
                     );
@@ -196,6 +211,7 @@ public class NativePlayerActivity extends AppCompatActivity {
             if (pos > 2000L) startPositionMs = pos;
         }
         audioFallbackStage++;
+        AchourStreamUtils.rememberAudioStage(currentUrl, audioFallbackStage);
         needsDecoderRebuildOnRetry = true;
         retryCount++;
         retryScheduled = true;
@@ -216,6 +232,7 @@ public class NativePlayerActivity extends AppCompatActivity {
             if (pos > 2000L) startPositionMs = pos;
         }
         videoFallbackStage++;
+        AchourStreamUtils.rememberVideoStage(currentUrl, videoFallbackStage);
         needsDecoderRebuildOnRetry = true;
         retryCount++;
         retryScheduled = true;
@@ -238,8 +255,8 @@ public class NativePlayerActivity extends AppCompatActivity {
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .retryOnConnectionFailure(true)
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
                 .build();
     }
 
@@ -314,7 +331,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         DefaultExtractorsFactory extractorsFactory =
                 new DefaultExtractorsFactory()
                         .setConstantBitrateSeekingEnabled(!isLiveStream)
-                        .setTsExtractorTimestampSearchBytes(TS_SEARCH_BYTES)
+                        .setTsExtractorTimestampSearchBytes(isLiveStream ? LIVE_TS_SEARCH_BYTES : TS_SEARCH_BYTES)
                         .setTsExtractorFlags(tsPayloadFlags);
 
         DefaultHlsExtractorFactory hlsExtractorFactory =
@@ -333,6 +350,9 @@ public class NativePlayerActivity extends AppCompatActivity {
                         .setTimestampAdjusterInitializationTimeoutMs(10000L)
                         .setLoadErrorHandlingPolicy(errorPolicy);
 
+        videoFallbackStage = AchourStreamUtils.getRememberedVideoStage(currentUrl);
+        audioFallbackStage = AchourStreamUtils.getRememberedAudioStage(currentUrl);
+
         buildPlayer();
         loadStream(currentUrl, false);
     }
@@ -341,6 +361,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         mainHandler.removeCallbacks(silentAudioCheckRunnable);
         audioRecoveryScheduled = false;
         videoRecoveryScheduled = false;
+        builtVideoFallbackStage = videoFallbackStage;
 
         if (playerView != null) {
             playerView.setPlayer(null);
@@ -355,7 +376,7 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         DefaultLoadControl loadControl = isLiveStream
                 ? new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(6000, 24000, 600, 1500)
+                        .setBufferDurationsMs(6000, 24000, 350, 1000)
                         .setTargetBufferBytes(18 * 1024 * 1024)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .setBackBuffer(2000, false)
@@ -369,7 +390,7 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         DefaultRenderersFactory renderersFactory =
                 new AchourRenderersFactory(this, videoFallbackStage, audioFallbackStage)
-                        .setAllowedVideoJoiningTimeMs(isLiveStream ? 2500L : 5000L);
+                        .setAllowedVideoJoiningTimeMs(isLiveStream ? 1500L : 5000L);
 
         DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
         trackSelector.setParameters(
@@ -390,8 +411,8 @@ public class NativePlayerActivity extends AppCompatActivity {
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(mediaSourceFactory)
                 .setBandwidthMeter(bandwidthMeter)
-                .setReleaseTimeoutMs(2000L)
-                .setDetachSurfaceTimeoutMs(1500L)
+                .setReleaseTimeoutMs(1200L)
+                .setDetachSurfaceTimeoutMs(1000L)
                 .build();
 
         player.setAudioAttributes(audioAttributes, true);
@@ -431,6 +452,25 @@ public class NativePlayerActivity extends AppCompatActivity {
             public void onVideoInputFormatChanged(EventTime eventTime, Format format, @Nullable DecoderReuseEvaluation decoderReuseEvaluation) {
                 if (format != null) {
                     Log.d(DIAG_TAG, "[ACTIVITY_VIDEO_FORMAT] mime=" + format.sampleMimeType + " " + format.width + "x" + format.height + " fps=" + format.frameRate);
+                    if (isLiveStream
+                            && !proactiveLowResSwSwitchScheduled
+                            && AchourStreamUtils.isFireTvStick4K1stGen()
+                            && builtVideoFallbackStage < AchourRenderersFactory.VIDEO_STAGE_SOFTWARE_MEDIACODEC
+                            && MimeTypes.VIDEO_H264.equalsIgnoreCase(format.sampleMimeType)
+                            && format.height > 0
+                            && format.height <= 360) {
+                        proactiveLowResSwSwitchScheduled = true;
+                        AchourStreamUtils.rememberVideoStage(
+                                currentUrl,
+                                AchourRenderersFactory.VIDEO_STAGE_SOFTWARE_MEDIACODEC
+                        );
+                        videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_SOFTWARE_MEDIACODEC;
+                        needsDecoderRebuildOnRetry = true;
+                        retryScheduled = true;
+                        Log.w(DIAG_TAG, "[ACTIVITY_FIRETV_LOWRES_H264_SW] " + format.width + "x" + format.height);
+                        mainHandler.removeCallbacks(retryRunnable);
+                        mainHandler.post(retryRunnable);
+                    }
                 }
             }
 
@@ -593,6 +633,10 @@ public class NativePlayerActivity extends AppCompatActivity {
                     }
 
                     if (escalated || alreadyScheduled) {
+                        if (escalated) {
+                            AchourStreamUtils.rememberVideoStage(currentUrl, videoFallbackStage);
+                            AchourStreamUtils.rememberAudioStage(currentUrl, audioFallbackStage);
+                        }
                         if (!isLiveStream) {
                             long pos = Math.max(0L, player.getCurrentPosition());
                             if (pos > 2000L) startPositionMs = pos;
@@ -650,21 +694,32 @@ public class NativePlayerActivity extends AppCompatActivity {
         mainHandler.removeCallbacks(silentAudioCheckRunnable);
         audioRecoveryScheduled = false;
         videoRecoveryScheduled = false;
+        secondarySilentAudioCheckScheduled = false;
+        proactiveLowResSwSwitchScheduled = false;
         hasReachedReadyForCurrentMedia = false;
         cachedAudioCodec = "";
         cachedAudioDecoderName = "";
         streamProbeTracker.reset();
+        currentUrl = streamUrl.trim();
         if (!isFallbackAttempt) {
             retryCount = 0;
             needsDecoderRebuildOnRetry = false;
-            videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
-            audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
+            videoFallbackStage = AchourStreamUtils.getRememberedVideoStage(currentUrl);
+            audioFallbackStage = AchourStreamUtils.getRememberedAudioStage(currentUrl);
             forcedStreamKind = AchourStreamUtils.KIND_AUTO;
             triedContainerSwitch = false;
             triedAlternateUrl = false;
         }
         liveBufferingStartedAtMs = 0L;
-        currentUrl = streamUrl.trim();
+
+        try {
+            if (player.getPlaybackState() != Player.STATE_IDLE) {
+                player.setPlayWhenReady(false);
+                player.stop();
+                player.clearMediaItems();
+            }
+        } catch (Exception ignored) {
+        }
 
         MediaItem.Builder mediaItem =
                 new MediaItem.Builder().setUri(currentUrl);

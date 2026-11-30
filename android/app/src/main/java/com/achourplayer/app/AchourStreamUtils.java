@@ -46,6 +46,66 @@ public final class AchourStreamUtils {
         return "AFTMM".equals(model) || device.contains("mantis") || hardware.contains("mt8695");
     }
 
+    private static final int MAX_REMEMBERED_STREAM_STAGES = 64;
+    private static final Map<String, Integer> rememberedVideoStageByUrl =
+            new LinkedHashMap<String, Integer>(MAX_REMEMBERED_STREAM_STAGES, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+                    return size() > MAX_REMEMBERED_STREAM_STAGES;
+                }
+            };
+    private static final Map<String, Integer> rememberedAudioStageByUrl =
+            new LinkedHashMap<String, Integer>(MAX_REMEMBERED_STREAM_STAGES, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+                    return size() > MAX_REMEMBERED_STREAM_STAGES;
+                }
+            };
+
+    public static int getRememberedVideoStage(String url) {
+        if (url == null) return 0;
+        String key = url.trim();
+        if (key.isEmpty()) return 0;
+        synchronized (rememberedVideoStageByUrl) {
+            Integer stage = rememberedVideoStageByUrl.get(key);
+            return stage != null ? stage : 0;
+        }
+    }
+
+    public static void rememberVideoStage(String url, int stage) {
+        if (url == null || stage <= 0) return;
+        String key = url.trim();
+        if (key.isEmpty()) return;
+        synchronized (rememberedVideoStageByUrl) {
+            Integer existing = rememberedVideoStageByUrl.get(key);
+            if (existing == null || stage > existing) {
+                rememberedVideoStageByUrl.put(key, stage);
+            }
+        }
+    }
+
+    public static int getRememberedAudioStage(String url) {
+        if (url == null) return 0;
+        String key = url.trim();
+        if (key.isEmpty()) return 0;
+        synchronized (rememberedAudioStageByUrl) {
+            Integer stage = rememberedAudioStageByUrl.get(key);
+            return stage != null ? stage : 0;
+        }
+    }
+
+    public static void rememberAudioStage(String url, int stage) {
+        if (url == null || stage <= 0) return;
+        String key = url.trim();
+        if (key.isEmpty()) return;
+        synchronized (rememberedAudioStageByUrl) {
+            Integer existing = rememberedAudioStageByUrl.get(key);
+            if (existing == null || stage > existing) {
+                rememberedAudioStageByUrl.put(key, stage);
+            }
+        }
+    }
+
     private AchourStreamUtils() {}
 
     public static final class NormalizedHeaders {
@@ -247,7 +307,8 @@ public final class AchourStreamUtils {
                         || lowerCt.contains("video/x-matroska")
                         || lowerCt.contains("audio/");
 
-                boolean needPeek = response.isSuccessful()
+                boolean needPeek = KIND_AMBIGUOUS.equals(lastDetectedKind)
+                        && response.isSuccessful()
                         && !alreadyKnownBinaryMedia
                         && (!lowerCt.contains("mpegurl") && !lowerCt.contains("mp2t"));
 
@@ -269,9 +330,11 @@ public final class AchourStreamUtils {
                     }
                 }
 
-                String detected = detectStreamTypeFromHttp(finalUrl, lastContentType, prefix);
-                if (!KIND_AMBIGUOUS.equals(detected)) {
-                    lastDetectedKind = detected;
+                if (KIND_AMBIGUOUS.equals(lastDetectedKind)) {
+                    String detected = detectStreamTypeFromHttp(finalUrl, lastContentType, prefix);
+                    if (!KIND_AMBIGUOUS.equals(detected)) {
+                        lastDetectedKind = detected;
+                    }
                 }
             } catch (Exception e) {
                 Log.w(TAG, "StreamProbeTracker inspect error: " + e.getMessage());
