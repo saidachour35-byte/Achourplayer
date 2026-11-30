@@ -51,7 +51,7 @@ import androidx.media3.ui.PlayerView;
 import androidx.media3.ui.SubtitleView;
 
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary;
-import is.xyz.mpv.MPVLib;
+import is.xyz.mpv.MPV;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -98,7 +98,7 @@ public class AchourNativePlayerView extends FrameLayout {
     }
 
     private ExoPlayer player;
-    private MPVLib mpvLib;
+    private MPV mpvPlayer;
     private String currentEngine = "exoplayer";
     private PlayerView playerView;
     private AspectRatioFrameLayout contentFrame;
@@ -2199,10 +2199,8 @@ public class AchourNativePlayerView extends FrameLayout {
                     player = null;
                 }
                 try {
-                    if (mpvLib == null) {
-                        mpvLib = new MPVLib();
-                        mpvLib.create(getContext());
-                        mpvLib.init();
+                    if (mpvPlayer == null) {
+                        mpvPlayer = new MPV(getContext());
                     }
                     if (playerView != null) {
                         View videoView = playerView.getVideoSurfaceView();
@@ -2210,9 +2208,9 @@ public class AchourNativePlayerView extends FrameLayout {
                             ((android.view.SurfaceView) videoView).getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
                                 @Override
                                 public void surfaceCreated(android.view.SurfaceHolder holder) {
-                                    if (mpvLib != null) {
+                                    if (mpvPlayer != null) {
                                         try {
-                                            mpvLib.attachSurface(holder.getSurface());
+                                            mpvPlayer.attachSurface(holder.getSurface());
                                         } catch (Exception ignored) {}
                                     }
                                 }
@@ -2220,29 +2218,29 @@ public class AchourNativePlayerView extends FrameLayout {
                                 public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}
                                 @Override
                                 public void surfaceDestroyed(android.view.SurfaceHolder holder) {
-                                    if (mpvLib != null) {
+                                    if (mpvPlayer != null) {
                                         try {
-                                            mpvLib.detachSurface();
+                                            mpvPlayer.detachSurface();
                                         } catch (Exception ignored) {}
                                     }
                                 }
                             });
                             if (((android.view.SurfaceView) videoView).getHolder().getSurface() != null && ((android.view.SurfaceView) videoView).getHolder().getSurface().isValid()) {
-                                mpvLib.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
+                                mpvPlayer.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
                             }
                         }
                     }
-                    mpvLib.command(new String[]{"loadfile", this.currentUrl});
+                    mpvPlayer.command("loadfile", this.currentUrl);
                 } catch (Exception e) {
                     Log.e(DIAG_TAG, "MPV surface/load error", e);
                 }
                 return;
             } else {
-                if (mpvLib != null) {
+                if (mpvPlayer != null) {
                     try {
-                        mpvLib.destroy();
+                        mpvPlayer.close();
                     } catch (Exception ignored) {}
-                    mpvLib = null;
+                    mpvPlayer = null;
                 }
             }
 
@@ -2558,9 +2556,9 @@ public class AchourNativePlayerView extends FrameLayout {
     }
 
     public void play() {
-        if ("mpv".equalsIgnoreCase(currentEngine) && mpvLib != null) {
+        if ("mpv".equalsIgnoreCase(currentEngine) && mpvPlayer != null) {
             try {
-                mpvLib.command(new String[]{"set", "pause", "no"});
+                mpvPlayer.command("set", "pause", "no");
                 cachedIsPlaying = true;
             } catch (Exception ignored) {}
             return;
@@ -2573,9 +2571,9 @@ public class AchourNativePlayerView extends FrameLayout {
     }
 
     public void pause() {
-        if ("mpv".equalsIgnoreCase(currentEngine) && mpvLib != null) {
+        if ("mpv".equalsIgnoreCase(currentEngine) && mpvPlayer != null) {
             try {
-                mpvLib.command(new String[]{"set", "pause", "yes"});
+                mpvPlayer.command("set", "pause", "yes");
                 cachedIsPlaying = false;
             } catch (Exception ignored) {}
             return;
@@ -2588,11 +2586,11 @@ public class AchourNativePlayerView extends FrameLayout {
     }
 
     public void seekTo(long position) {
-        if ("mpv".equalsIgnoreCase(currentEngine) && mpvLib != null) {
+        if ("mpv".equalsIgnoreCase(currentEngine) && mpvPlayer != null) {
             try {
                 long targetPos = Math.max(0, position);
                 cachedPositionMs = targetPos;
-                mpvLib.command(new String[]{"seek", String.valueOf(targetPos / 1000.0), "absolute"});
+                mpvPlayer.command("seek", String.valueOf(targetPos / 1000.0), "absolute");
             } catch (Exception ignored) {}
             return;
         }
@@ -2630,9 +2628,9 @@ public class AchourNativePlayerView extends FrameLayout {
             return;
         }
         this.currentVolume = clamped;
-        if ("mpv".equalsIgnoreCase(currentEngine) && mpvLib != null) {
+        if ("mpv".equalsIgnoreCase(currentEngine) && mpvPlayer != null) {
             try {
-                mpvLib.command(new String[]{"set", "volume", String.valueOf((int)(clamped * 100))});
+                mpvPlayer.command("set", "volume", String.valueOf((int)(clamped * 100)));
             } catch (Exception ignored) {}
         }
         if (player != null) {
@@ -3114,11 +3112,11 @@ public class AchourNativePlayerView extends FrameLayout {
             player = null;
         }
 
-        if (mpvLib != null) {
+        if (mpvPlayer != null) {
             try {
-                mpvLib.destroy();
+                mpvPlayer.close();
             } catch (Exception ignored) {}
-            mpvLib = null;
+            mpvPlayer = null;
         }
 
         setVisibility(GONE);
@@ -3160,11 +3158,11 @@ public class AchourNativePlayerView extends FrameLayout {
             player = null;
         }
 
-        if (mpvLib != null) {
+        if (mpvPlayer != null) {
             try {
-                mpvLib.destroy();
+                mpvPlayer.close();
             } catch (Exception ignored) {}
-            mpvLib = null;
+            mpvPlayer = null;
         }
     }
 }

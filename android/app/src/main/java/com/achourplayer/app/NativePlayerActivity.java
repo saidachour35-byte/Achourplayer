@@ -41,7 +41,7 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
 
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary;
-import is.xyz.mpv.MPVLib;
+import is.xyz.mpv.MPV;
 
 import org.json.JSONObject;
 
@@ -70,7 +70,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     private static final long MAX_RETRY_DELAY_MS = 5000L;
 
     private ExoPlayer player;
-    private MPVLib mpvLib;
+    private MPV mpvPlayer;
     private String currentEngine = "exoplayer";
     private PlayerView playerView;
     private OkHttpDataSource.Factory httpFactory;
@@ -332,10 +332,8 @@ public class NativePlayerActivity extends AppCompatActivity {
                 audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
                 Log.d(DIAG_TAG, "[ACTIVITY_MPV_ENGINE_ACTIVE] Genuine libmpv engine selected");
                 try {
-                    if (mpvLib == null) {
-                        mpvLib = new MPVLib();
-                        mpvLib.create(this);
-                        mpvLib.init();
+                    if (mpvPlayer == null) {
+                        mpvPlayer = new MPV(this);
                     }
                     if (playerView != null) {
                         View videoView = playerView.getVideoSurfaceView();
@@ -343,9 +341,9 @@ public class NativePlayerActivity extends AppCompatActivity {
                             ((android.view.SurfaceView) videoView).getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
                                 @Override
                                 public void surfaceCreated(android.view.SurfaceHolder holder) {
-                                    if (mpvLib != null) {
+                                    if (mpvPlayer != null) {
                                         try {
-                                            mpvLib.attachSurface(holder.getSurface());
+                                            mpvPlayer.attachSurface(holder.getSurface());
                                         } catch (Exception ignored) {}
                                     }
                                 }
@@ -353,29 +351,29 @@ public class NativePlayerActivity extends AppCompatActivity {
                                 public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}
                                 @Override
                                 public void surfaceDestroyed(android.view.SurfaceHolder holder) {
-                                    if (mpvLib != null) {
+                                    if (mpvPlayer != null) {
                                         try {
-                                            mpvLib.detachSurface();
+                                            mpvPlayer.detachSurface();
                                         } catch (Exception ignored) {}
                                     }
                                 }
                             });
                             if (((android.view.SurfaceView) videoView).getHolder().getSurface() != null && ((android.view.SurfaceView) videoView).getHolder().getSurface().isValid()) {
-                                mpvLib.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
+                                mpvPlayer.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
                             }
                         }
                     }
-                    mpvLib.command(new String[]{"loadfile", currentUrl});
+                    mpvPlayer.command("loadfile", currentUrl);
                 } catch (Exception e) {
                     Log.e(TAG, "MPV surface/load error", e);
                 }
                 return; // Ensure ExoPlayer is never initialized or loaded when MPV is selected
             } else {
-                if (mpvLib != null) {
+                if (mpvPlayer != null) {
                     try {
-                        mpvLib.destroy();
+                        mpvPlayer.close();
                     } catch (Exception ignored) {}
-                    mpvLib = null;
+                    mpvPlayer = null;
                 }
             }
         } catch (Exception exception) {
@@ -929,11 +927,11 @@ public class NativePlayerActivity extends AppCompatActivity {
             player = null;
         }
 
-        if (mpvLib != null) {
+        if (mpvPlayer != null) {
             try {
-                mpvLib.destroy();
+                mpvPlayer.close();
             } catch (Exception ignored) {}
-            mpvLib = null;
+            mpvPlayer = null;
         }
 
         super.onDestroy();
