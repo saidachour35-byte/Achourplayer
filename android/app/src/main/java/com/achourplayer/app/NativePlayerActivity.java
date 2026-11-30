@@ -336,10 +336,39 @@ public class NativePlayerActivity extends AppCompatActivity {
                         mpvPlayer.create(this);
                         mpvPlayer.init();
                     }
+                    if (playerView != null) {
+                        View videoView = playerView.getVideoSurfaceView();
+                        if (videoView instanceof android.view.SurfaceView) {
+                            ((android.view.SurfaceView) videoView).getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+                                @Override
+                                public void surfaceCreated(android.view.SurfaceHolder holder) {
+                                    if (mpvPlayer != null) {
+                                        try {
+                                            mpvPlayer.attachSurface(holder.getSurface());
+                                        } catch (Exception ignored) {}
+                                    }
+                                }
+                                @Override
+                                public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}
+                                @Override
+                                public void surfaceDestroyed(android.view.SurfaceHolder holder) {
+                                    if (mpvPlayer != null) {
+                                        try {
+                                            mpvPlayer.detachSurface();
+                                        } catch (Exception ignored) {}
+                                    }
+                                }
+                            });
+                            if (((android.view.SurfaceView) videoView).getHolder().getSurface() != null && ((android.view.SurfaceView) videoView).getHolder().getSurface().isValid()) {
+                                mpvPlayer.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
+                            }
+                        }
+                    }
                     mpvPlayer.command(new String[]{"loadfile", currentUrl});
                 } catch (Exception e) {
-                    Log.e(TAG, "MPV load error", e);
+                    Log.e(TAG, "MPV surface/load error", e);
                 }
+                return; // Ensure ExoPlayer is never initialized or loaded when MPV is selected
             } else {
                 if (mpvPlayer != null) {
                     try {
