@@ -97,7 +97,6 @@ public class AchourNativePlayerView extends FrameLayout {
     }
 
     private ExoPlayer player;
-    private io.github.abdallahmehiz.mpv.MPV mpvPlayer;
     private String currentEngine = "exoplayer";
     private PlayerView playerView;
     private AspectRatioFrameLayout contentFrame;
@@ -2198,51 +2197,41 @@ public class AchourNativePlayerView extends FrameLayout {
                     player = null;
                 }
                 try {
-                    if (mpvPlayer == null) {
-                        mpvPlayer = new io.github.abdallahmehiz.mpv.MPV();
-                        mpvPlayer.create(getContext());
-                        mpvPlayer.init();
-                    }
+                    is.xyz.mpv.MPVLib.create(getContext());
+                    is.xyz.mpv.MPVLib.init();
                     if (playerView != null) {
                         View videoView = playerView.getVideoSurfaceView();
                         if (videoView instanceof android.view.SurfaceView) {
                             ((android.view.SurfaceView) videoView).getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
                                 @Override
                                 public void surfaceCreated(android.view.SurfaceHolder holder) {
-                                    if (mpvPlayer != null) {
-                                        try {
-                                            mpvPlayer.attachSurface(holder.getSurface());
-                                        } catch (Exception ignored) {}
-                                    }
+                                    try {
+                                        is.xyz.mpv.MPVLib.attachSurface(holder.getSurface());
+                                    } catch (Exception ignored) {}
                                 }
                                 @Override
                                 public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}
                                 @Override
                                 public void surfaceDestroyed(android.view.SurfaceHolder holder) {
-                                    if (mpvPlayer != null) {
-                                        try {
-                                            mpvPlayer.detachSurface();
-                                        } catch (Exception ignored) {}
-                                    }
+                                    try {
+                                        is.xyz.mpv.MPVLib.detachSurface();
+                                    } catch (Exception ignored) {}
                                 }
                             });
                             if (((android.view.SurfaceView) videoView).getHolder().getSurface() != null && ((android.view.SurfaceView) videoView).getHolder().getSurface().isValid()) {
-                                mpvPlayer.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
+                                is.xyz.mpv.MPVLib.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
                             }
                         }
                     }
-                    mpvPlayer.command(new String[]{"loadfile", trimmedUrl});
+                    is.xyz.mpv.MPVLib.command(new String[]{"loadfile", this.currentUrl});
                 } catch (Exception e) {
                     Log.e(DIAG_TAG, "MPV surface/load error", e);
                 }
                 return;
             } else {
-                if (mpvPlayer != null) {
-                    try {
-                        mpvPlayer.destroy();
-                    } catch (Exception ignored) {}
-                    mpvPlayer = null;
-                }
+                try {
+                    is.xyz.mpv.MPVLib.destroy();
+                } catch (Exception ignored) {}
             }
 
         } catch (Exception ignored) {
