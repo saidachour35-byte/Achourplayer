@@ -239,7 +239,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   const isLive = mediaType === 'live';
 
   const [showControls, setShowControls] = useState<boolean>(false);
-   const [liveFocusMode, setLiveFocusMode] = useState<'channel' | 'bar'>('channel');
+  const [liveFocusMode, setLiveFocusMode] = useState<'channel' | 'bar'>('channel');
   const [vodFocusMode, setVodFocusMode] = useState<'playback' | 'bar'>('playback');
 
   // Live Clock for Infobar OSD (Only ticks while controls bar is visible)
@@ -405,10 +405,31 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
   } | null>(null);
   const activeVodRef = useRef<any>(activeVod);
   activeVodRef.current = activeVod;
+  const itemsListRef = useRef<any[]>(itemsList || []);
+  itemsListRef.current = itemsList || [];
+  const liveFocusModeRef = useRef<'channel' | 'bar'>(liveFocusMode);
+  liveFocusModeRef.current = liveFocusMode;
+  const showControlsRef = useRef<boolean>(showControls);
+  showControlsRef.current = showControls;
+  const optimisticZapChRef = useRef<any>(null);
+  const optimisticZapTimerRef = useRef<NodeJS.Timeout | null>(null);
   const onPlaybackStartedRef = useRef(onPlaybackStarted);
   onPlaybackStartedRef.current = onPlaybackStarted;
   const onPlaybackFailedRef = useRef(onPlaybackFailed);
   onPlaybackFailedRef.current = onPlaybackFailed;
+
+  // Clear optimistic zap ref once React prop updates to the dispatched channel
+  useEffect(() => {
+    if (!optimisticZapChRef.current) return;
+    const optId = String(optimisticZapChRef.current?.stream_id || optimisticZapChRef.current?.id || '');
+    if (optId && optId === activeVodIdStr) {
+      optimisticZapChRef.current = null;
+      if (optimisticZapTimerRef.current) {
+        clearTimeout(optimisticZapTimerRef.current);
+        optimisticZapTimerRef.current = null;
+      }
+    }
+  }, [activeVodIdStr]);
 
   // Playback States
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
@@ -1776,7 +1797,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
     return () => {
       if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
     };
-  }, [isPlaying, activePopup, isPreview, isLive, resetControlsTimeout, focusLiveBarButton]);
+  }, [isPlaying, activePopup, isPreview, isLive, resetControlsTimeout]);
   
   // Auto-focus Resume / Auto-Next prompt buttons for TV Remote D-Pad
   useEffect(() => {
@@ -2077,9 +2098,25 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
     }
   };
 
-  const zapToLiveChannel = (targetCh: any) => {
+  const zapToLiveChannel = useCallback((targetCh: any) => {
     if (!targetCh) return;
-    if (isNativeActive && isLive && !isPreview && targetCh !== activeVod) {
+    optimisticZapChRef.current = targetCh;
+    if (optimisticZapTimerRef.current) clearTimeout(optimisticZapTimerRef.current);
+    optimisticZapTimerRef.current = setTimeout(() => {
+      optimisticZapChRef.current = null;
+      optimisticZapTimerRef.current = null;
+    }, 1500);
+
+    // Ensure channel zap keeps focus in 'channel' mode so subsequent Right/Left presses never stall inside hidden bar controls
+    liveFocusModeRef.current = 'channel';
+    setLiveFocusMode('channel');
+    const curFocus = getCurrentTVFocus();
+    if (curFocus && containerRef.current?.contains(curFocus)) {
+      clearTVFocus();
+      if (typeof curFocus.blur === 'function') curFocus.blur();
+    }
+
+    if (isNativeActive && isLive && !isPreviewRef.current) {
       try {
         const native = (window as any).AchourNative;
         const rawTargetUrl = targetCh.url || targetCh.stream_url || targetCh.direct_source || '';
@@ -2091,6 +2128,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
           targetCh?.title ||
           'vod_1';
         if (native && targetUrl) {
+          preDispatchedStreamKeyRef.current = `${targetCleanId}__${targetUrl}`;
           native.showPlayer(
             targetUrl,
             JSON.stringify({
@@ -2106,36 +2144,45 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             0,
             0
           );
-          preDispatchedStreamKeyRef.current = `${targetCleanId}__${targetUrl}`;
         }
       } catch {}
     }
     if (onSelectMedia) onSelectMedia(targetCh);
-  };
+  }, [isNativeActive, isLive, effectivePlaylistId, displayTitle, onSelectMedia]);
 
-  const handlePrevChannel = () => {
-    if (itemsList && itemsList.length > 0) {
-      const curIdx = itemsList.findIndex((ch: any) => String(ch.stream_id || ch.id) === String(activeVod.stream_id || activeVod.id));
+  const handlePrevChannel = useCallback(() => {
+    const list = itemsListRef.current;
+    if (list && list.length > 0) {
+      const currentBase = optimisticZapChRef.current || activeVodRef.current || {};
+      const currentBaseId = String(currentBase.stream_id || currentBase.id || '');
+      const curIdx = list.findIndex((ch: any) => String(ch.stream_id || ch.id || '') === currentBaseId);
       if (curIdx > 0) {
-        zapToLiveChannel(itemsList[curIdx - 1]);
+        zapToLiveChannel(list[curIdx - 1]);
       } else if (curIdx === 0) {
-        zapToLiveChannel(itemsList[itemsList.length - 1]);
+        zapToLiveChannel(list[list.length - 1]);
+      } else {
+        zapToLiveChannel(list[list.length - 1]);
       }
       resetControlsTimeout();
     }
-  };
+  }, [zapToLiveChannel, resetControlsTimeout]);
 
-  const handleNextChannel = () => {
-    if (itemsList && itemsList.length > 0) {
-      const curIdx = itemsList.findIndex((ch: any) => String(ch.stream_id || ch.id) === String(activeVod.stream_id || activeVod.id));
-      if (curIdx >= 0 && curIdx < itemsList.length - 1) {
-        zapToLiveChannel(itemsList[curIdx + 1]);
-      } else if (curIdx === itemsList.length - 1) {
-        zapToLiveChannel(itemsList[0]);
+  const handleNextChannel = useCallback(() => {
+    const list = itemsListRef.current;
+    if (list && list.length > 0) {
+      const currentBase = optimisticZapChRef.current || activeVodRef.current || {};
+      const currentBaseId = String(currentBase.stream_id || currentBase.id || '');
+      const curIdx = list.findIndex((ch: any) => String(ch.stream_id || ch.id || '') === currentBaseId);
+      if (curIdx >= 0 && curIdx < list.length - 1) {
+        zapToLiveChannel(list[curIdx + 1]);
+      } else if (curIdx === list.length - 1) {
+        zapToLiveChannel(list[0]);
+      } else {
+        zapToLiveChannel(list[0]);
       }
       resetControlsTimeout();
     }
-  };
+  }, [zapToLiveChannel, resetControlsTimeout]);
 
   // Register pushBackHandler for TV remote and Android Phone back button (single source of truth for BACK)
   useEffect(() => {
@@ -2348,7 +2395,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             : null;
 
         // الفيديو هو موضع التركيز: يمين ويسار لتبديل القنوات
-        if (liveFocusMode !== 'bar') {
+        if (liveFocusModeRef.current !== 'bar') {
           if (action === 'LEFT' || action === 'RIGHT') {
             e.preventDefault();
             e.stopPropagation();
@@ -2359,6 +2406,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
               handleNextChannel();
             }
 
+            liveFocusModeRef.current = 'channel';
             setLiveFocusMode('channel');
             return;
           }
@@ -2368,6 +2416,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             e.preventDefault();
             e.stopPropagation();
             setShowControls(true);
+            liveFocusModeRef.current = 'bar';
             setLiveFocusMode('bar');
             resetControlsTimeout();
             focusLiveBarButton();
@@ -2379,6 +2428,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             e.preventDefault();
             e.stopPropagation();
             setShowControls(true);
+            liveFocusModeRef.current = 'bar';
             setLiveFocusMode('bar');
             resetControlsTimeout();
             focusLiveBarButton();
@@ -2602,6 +2652,10 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
       if (tapTimeoutRef.current) {
         clearTimeout(tapTimeoutRef.current);
         tapTimeoutRef.current = null;
+      }
+      if (optimisticZapTimerRef.current) {
+        clearTimeout(optimisticZapTimerRef.current);
+        optimisticZapTimerRef.current = null;
       }
     };
   }, []);
@@ -2873,7 +2927,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
             <div
               style={outerStyle}
               className={`absolute ${outerPosClass} z-30 flex justify-center pointer-events-none transition-opacity duration-300 ${
-                showControls && !isPreview ? 'opacity-100' : 'opacity-0'
+                showControls && !isPreview ? 'opacity-100 visible' : 'opacity-0 invisible'
               }`}
             >
               {isLive ? (
@@ -2881,14 +2935,18 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
                   onClick={(e) => {
                     e.stopPropagation();
                     resetControlsTimeout();
+                    liveFocusModeRef.current = 'bar';
                     setLiveFocusMode('bar');
                   }}
                   onPointerDownCapture={() => {
                     resetControlsTimeout();
+                    liveFocusModeRef.current = 'bar';
                     setLiveFocusMode('bar');
                   }}
                   onFocusCapture={() => {
+                    if (!showControlsRef.current || isPreviewRef.current) return;
                     resetControlsTimeout();
+                    liveFocusModeRef.current = 'bar';
                     setLiveFocusMode('bar');
                   }}
                   className={`w-full ${isLiveFull ? 'max-w-none' : isLiveCompact ? 'max-w-3xl' : 'max-w-6xl'} font-sans dir-ltr select-none ${
@@ -2983,7 +3041,7 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
                         data-tv-focusable="true"
                         data-tv-live-item="fav"
                         data-tv-focus-inset="true"
-                        tabIndex={0}
+                        tabIndex={showControls && !isPreview ? 0 : -1}
                         className={`bg-white/10 hover:bg-white/20 border border-white/15 transition-transform active:scale-125 focus:outline-none shrink-0 ${
                           isLiveCompact ? 'p-1.5 sm:p-2 rounded-xl' : 'p-2.5 sm:p-3.5 rounded-2xl'
                         }`}

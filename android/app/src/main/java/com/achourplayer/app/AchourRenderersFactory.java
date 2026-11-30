@@ -76,7 +76,10 @@ public class AchourRenderersFactory extends NextRenderersFactory {
         final boolean preferFfmpegVideo = safeVideoStage >= VIDEO_STAGE_FFMPEG_PREFER;
         final boolean forceFfmpegAudio = safeAudioStage == AUDIO_STAGE_FFMPEG_PCM;
         final boolean preferSoftwareAudio = safeAudioStage >= AUDIO_STAGE_SOFTWARE_MEDIACODEC;
-        this.forcePcmAudioOutput = safeAudioStage >= AUDIO_STAGE_FFMPEG_PCM;
+        final boolean legacyFireOs6OrOlder = Build.VERSION.SDK_INT <= 27 || AchourStreamUtils.isFireTvStick4K1stGen();
+        final boolean forceLegacyPcmSink = Build.VERSION.SDK_INT <= 25 || AchourStreamUtils.isFireTvStick4K1stGen();
+
+        this.forcePcmAudioOutput = safeAudioStage >= AUDIO_STAGE_FFMPEG_PCM || forceLegacyPcmSink;
 
         setEnableDecoderFallback(true);
 
@@ -100,8 +103,6 @@ public class AchourRenderersFactory extends NextRenderersFactory {
         if (!ffmpegReady) {
             Log.w(TAG, "NextLib FFmpeg native library unavailable; relying on Android MediaCodec.");
         }
-
-        final boolean legacyFireOs6OrOlder = Build.VERSION.SDK_INT <= 27 || AchourStreamUtils.isFireTvStick4K1stGen();
 
         setMediaCodecSelector(new MediaCodecSelector() {
             @Override
