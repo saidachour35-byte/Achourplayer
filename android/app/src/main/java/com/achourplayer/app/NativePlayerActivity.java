@@ -937,7 +937,7 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         if (mpvPlayer != null) {
             try {
-                mpvPlayer.close();
+                mpvPlayer.destroy();
             } catch (Exception ignored) {}
             mpvPlayer = null;
         }
