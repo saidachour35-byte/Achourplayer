@@ -351,6 +351,16 @@ public class AchourNativePlayerView extends FrameLayout {
             }
             startupRecoveryCount++;
 
+            if (!compatTsMode
+                    && streamProbeTracker.lastHttpStatus >= 200
+                    && streamProbeTracker.lastHttpStatus < 400) {
+                compatTsMode = true;
+                rememberCompatTsForCurrentChannel();
+                recordDiag("STARTUP_COMPAT_TS", "attempt=" + startupRecoveryCount + " mode=" + activeStreamKind, true);
+                setMediaInternal(currentUrl, currentOptionsJson, true);
+                return;
+            }
+
             if (!triedFallbackFormat) {
                 String altUrl = AchourStreamUtils.buildAlternateStreamUrl(currentUrl);
                 if (altUrl != null) {
@@ -366,16 +376,6 @@ public class AchourNativePlayerView extends FrameLayout {
                 triedContainerSwitch = true;
                 forcedStreamKind = AchourStreamUtils.KIND_HLS;
                 recordDiag("STARTUP_FORCE_HLS", "target=" + AchourStreamUtils.redactUrlForLog(currentUrl), true);
-                setMediaInternal(currentUrl, currentOptionsJson, true);
-                return;
-            }
-
-            if (!compatTsMode
-                    && streamProbeTracker.lastHttpStatus >= 200
-                    && streamProbeTracker.lastHttpStatus < 400) {
-                compatTsMode = true;
-                rememberCompatTsForCurrentChannel();
-                recordDiag("STARTUP_COMPAT_TS", "attempt=" + startupRecoveryCount + " mode=" + activeStreamKind, true);
                 setMediaInternal(currentUrl, currentOptionsJson, true);
                 return;
             }
@@ -2103,6 +2103,21 @@ public class AchourNativePlayerView extends FrameLayout {
 
             @Override
             public void onTracksChanged(Tracks tracks) {
+                if (tracks != null) {
+                    for (Tracks.Group g : tracks.getGroups()) {
+                        if (g.length <= 0) continue;
+                        Format f = g.getTrackFormat(0);
+                        if (f == null || f.sampleMimeType == null) continue;
+                        if (g.getType() == C.TRACK_TYPE_AUDIO
+                                && (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(f.sampleMimeType)
+                                || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(f.sampleMimeType))) {
+                            currentChannelUsesMp2Audio = true;
+                        } else if (g.getType() == C.TRACK_TYPE_VIDEO
+                                && (cachedVideoMime == null || cachedVideoMime.isEmpty())) {
+                            cachedVideoMime = f.sampleMimeType;
+                        }
+                    }
+                }
                 refreshTrackSnapshots();
                 if (hasReachedReadyForCurrentMedia) {
                     scheduleSilentAudioCheckIfNeeded();
@@ -3860,6 +3875,20 @@ public class AchourNativePlayerView extends FrameLayout {
 
             if (!MimeTypes.VIDEO_H264.equalsIgnoreCase(format.sampleMimeType)) {
                 return baseInfos;
+            }
+
+            // Fast path for normal 8-bit H.264 channels: zero extra Binder/MediaCodecList calls
+            // when a non-software decoder is already primary and format is standard 8-bit AVC.
+            if (videoStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST
+                    && !AchourStreamUtils.isTenBitVideoFormat(format)) {
+                String primaryName = baseInfos.get(0).name != null
+                        ? baseInfos.get(0).name.toLowerCase(Locale.ROOT)
+                        : "";
+                if (!baseInfos.get(0).softwareOnly
+                        && !primaryName.startsWith("omx.google.")
+                        && !primaryName.startsWith("c2.android.")) {
+                    return baseInfos;
+                }
             }
 
             List<MediaCodecInfo> compatibleHw = new ArrayList<>();
