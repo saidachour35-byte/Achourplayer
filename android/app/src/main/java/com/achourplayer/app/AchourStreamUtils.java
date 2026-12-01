@@ -677,7 +677,12 @@ public final class AchourStreamUtils {
             List<MediaCodecInfo> sw = MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(mimeType, false, false);
             if (sw != null) {
                 for (MediaCodecInfo info : sw) {
-                    if (info != null && info.softwareOnly) {
+                    if (info == null || info.name == null) continue;
+                    String lower = info.name.toLowerCase(Locale.ROOT);
+                    if (info.softwareOnly
+                            || lower.startsWith("omx.google.")
+                            || lower.startsWith("c2.android.")
+                            || lower.contains(".sw.")) {
                         return true;
                     }
                 }
@@ -911,6 +916,13 @@ public final class AchourStreamUtils {
                 caps = sysInfo.getCapabilitiesForType(mimeType);
             } catch (Exception ignored) {
             }
+        }
+        boolean isMp2OrMp1 = MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(mimeType)
+                || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(mimeType);
+        if (isMp2OrMp1) {
+            // MP2/MP1 requires explicit CodecCapabilities for audio/mpeg-L2 or audio/mpeg-L1;
+            // generic MP3 codecs without explicit MP2/MP1 caps decode silently or fail.
+            return caps != null;
         }
         return caps != null || media3Info.softwareOnly || lower.startsWith("omx.google.");
     }
