@@ -18,6 +18,7 @@ import android.widget.FrameLayout;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.DataReader;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
@@ -29,6 +30,7 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
+import androidx.media3.common.util.ParsableByteArray;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DefaultLoadControl;
@@ -47,7 +49,14 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
 import androidx.media3.extractor.DefaultExtractorsFactory;
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
+import androidx.media3.extractor.Extractor;
+import androidx.media3.extractor.ExtractorInput;
+import androidx.media3.extractor.ExtractorOutput;
+import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.PositionHolder;
+import androidx.media3.extractor.SeekMap;
+import androidx.media3.extractor.TrackOutput;
+import androidx.media3.extractor.ts.TsExtractor;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.PlayerView;
@@ -59,6 +68,7 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -67,6 +77,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -124,6 +135,14 @@ public class AchourNativePlayerView extends FrameLayout {
     private DefaultBandwidthMeter sharedBandwidthMeter;
     private static volatile OkHttpClient sharedOkHttpClient;
     private static volatile OkHttpClient multiSlotOkHttpClient;
+    private static final int MAX_REMEMBERED_ALT_URLS = 64;
+    private static final Map<String, String> rememberedAlternateUrlByOriginal =
+            new LinkedHashMap<String, String>(MAX_REMEMBERED_ALT_URLS, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > MAX_REMEMBERED_ALT_URLS;
+                }
+            };
 
     private AudioAttributes audioAttributes;
 
@@ -273,6 +292,19 @@ public class AchourNativePlayerView extends FrameLayout {
 
             if (startupRecoveryCount == 0) {
                 startupRecoveryCount++;
+                if (!triedFallbackFormat
+                        && AchourStreamUtils.KIND_HLS.equals(activeStreamKind)
+                        && (streamProbeTracker.lastHttpStatus == 0 || streamProbeTracker.lastHttpStatus >= 400)) {
+                    String altUrl = AchourStreamUtils.buildAlternateStreamUrl(currentUrl);
+                    if (altUrl != null) {
+                        triedFallbackFormat = true;
+                        forcedStreamKind = AchourStreamUtils.KIND_AUTO;
+                        rememberAlternateUrl(currentUrl, altUrl);
+                        recordDiag("STARTUP_ALT_FORMAT_FAST", "altTarget=" + AchourStreamUtils.redactUrlForLog(altUrl), true);
+                        setMediaInternal(altUrl, currentOptionsJson, true);
+                        return;
+                    }
+                }
                 recordDiag(
                         "STARTUP_RECONNECT",
                         "attempt=" + startupRecoveryCount + " mode=" + activeStreamKind,
@@ -1032,8 +1064,8 @@ public class AchourNativePlayerView extends FrameLayout {
     private boolean shouldUseTextureViewForCurrentState() {
         // Keep SurfaceView fixed across Fire TV Live, 4K, HEVC, and phone playback (matching legacy layout
         // view_achour_player.xml) so channel zaps never swap TextureView <-> SurfaceView or recreate PlayerView.
-        return Build.VERSION.SDK_INT <= 25
-        && AchourStreamUtils.isFireTvStick4K1stGen();
+        // TextureView on Fire OS 6 (API 25 / MT8695 + IMG GE8300) stalls hardware video frames while audio plays.
+        return false;
     }
 
     private void ensurePlayerViewSurface(Context context, boolean useTextureView, boolean forceRecreate) {
@@ -1148,8 +1180,9 @@ public class AchourNativePlayerView extends FrameLayout {
                 .setUserAgent("VLC/3.0.18 LibVLC/3.0.18")
                 .setTransferListener(sharedBandwidthMeter);
 
-        int tsPayloadFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS;
+        // Use standard Media3 TS flags (0) so H264Reader waits for a real IDR keyframe + SPS/PPS
+        // instead of feeding broken mid-GOP non-IDR slices to OMX.MTK.VIDEO.DECODER (API 25).
+        int tsPayloadFlags = 0;
 
         DefaultExtractorsFactory extractorsFactory =
                 new DefaultExtractorsFactory()
@@ -1184,7 +1217,7 @@ public class AchourNativePlayerView extends FrameLayout {
         liveMediaSourceFactory =
                 new DefaultMediaSourceFactory(
                         persistentHttpFactory,
-                        liveExtractorsFactory
+                        new LiveTsSyncExtractorsFactory(liveExtractorsFactory)
                 ).setLoadErrorHandlingPolicy(liveErrorPolicy);
 
         liveHlsFactory =
@@ -1295,11 +1328,17 @@ public class AchourNativePlayerView extends FrameLayout {
         recordDiag("NEXTLIB_INIT", "ffmpegAvailable=" + nextLibAvailable + " forLive=" + forLive, true);
 
         DefaultRenderersFactory renderersFactory =
-        new AchourRenderersFactory(
-                context,
-                videoFallbackStage,
-                audioFallbackStage
-        ).setAllowedVideoJoiningTimeMs(forLive ? 2000L : 5000L);
+                new NextRenderersFactory(context)
+                        .setEnableDecoderFallback(true)
+                        .setExtensionRendererMode(
+                                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                        )
+                        .setAllowedVideoJoiningTimeMs(forLive ? 2000L : 5000L);
+        if (Build.VERSION.SDK_INT <= 25) {
+            renderersFactory
+                    .setEnableAudioFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(false);
+        }
 
         audioAttributes = new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -1791,6 +1830,7 @@ public class AchourNativePlayerView extends FrameLayout {
                     if (altUrl != null) {
                         triedFallbackFormat = true;
                         forcedStreamKind = AchourStreamUtils.KIND_AUTO;
+                        rememberAlternateUrl(currentUrl, altUrl);
                         setMediaInternal(altUrl, currentOptionsJson, true);
                         return;
                     }
@@ -1962,6 +2002,25 @@ public class AchourNativePlayerView extends FrameLayout {
         cachedSubtitleTracksJson = buildSubtitleTracksJson();
     }
 
+    private static void rememberAlternateUrl(String originalUrl, String alternateUrl) {
+        if (originalUrl == null || alternateUrl == null) return;
+        String origKey = originalUrl.trim();
+        String altVal = alternateUrl.trim();
+        if (origKey.isEmpty() || altVal.isEmpty() || origKey.equals(altVal)) return;
+        synchronized (rememberedAlternateUrlByOriginal) {
+            rememberedAlternateUrlByOriginal.put(origKey, altVal);
+        }
+    }
+
+    private static String getRememberedAlternateUrl(String originalUrl) {
+        if (originalUrl == null) return null;
+        String origKey = originalUrl.trim();
+        if (origKey.isEmpty()) return null;
+        synchronized (rememberedAlternateUrlByOriginal) {
+            return rememberedAlternateUrlByOriginal.get(origKey);
+        }
+    }
+
     public void setMedia(String url, String optionsJson) {
         triedFallbackFormat = false;
         triedContainerSwitch = false;
@@ -1971,7 +2030,13 @@ public class AchourNativePlayerView extends FrameLayout {
         videoFreezeRecoveryCount = 0;
         pendingResumePositionMs = 0L;
         startupRecoveryCount = 0;
-        setMediaInternal(url, optionsJson, false);
+        String targetUrl = url;
+        String rememberedAlt = getRememberedAlternateUrl(url);
+        if (rememberedAlt != null) {
+            targetUrl = rememberedAlt;
+            triedFallbackFormat = true;
+        }
+        setMediaInternal(targetUrl, optionsJson, false);
     }
 
     private void setMediaInternal(
@@ -2294,7 +2359,10 @@ public class AchourNativePlayerView extends FrameLayout {
         }
 
         if (!isMultiSlot) {
-            boolean shouldStopBeforeSwitch = isFallbackAttempt || !isLiveStream || hadPreviousError;
+            boolean shouldStopBeforeSwitch = isFallbackAttempt
+                    || !isLiveStream
+                    || hadPreviousError
+                    || (AchourStreamUtils.isLegacyFireTvOrApi25() && hadPreviousMedia);
             if (shouldStopBeforeSwitch) {
                 try {
                     if (player.getPlaybackState() != Player.STATE_IDLE) {
@@ -3001,5 +3069,283 @@ public class AchourNativePlayerView extends FrameLayout {
             player = null;
         }
 
+    }
+
+    /**
+     * Wraps live MPEG-TS TsExtractor instances so pre-keyframe audio packets arriving before the
+     * first video IDR keyframe do not queue 3-5 seconds ahead of video and freeze video Frame 1
+     * while audio plays ahead.
+     */
+    private static final class LiveTsSyncExtractorsFactory implements ExtractorsFactory {
+        private final DefaultExtractorsFactory delegate;
+
+        LiveTsSyncExtractorsFactory(DefaultExtractorsFactory delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Extractor[] createExtractors() {
+            return wrap(delegate.createExtractors());
+        }
+
+        @Override
+        public Extractor[] createExtractors(Uri uri, Map<String, List<String>> responseHeaders) {
+            return wrap(delegate.createExtractors(uri, responseHeaders));
+        }
+
+        private Extractor[] wrap(Extractor[] extractors) {
+            if (extractors == null) return new Extractor[0];
+            Extractor[] wrapped = new Extractor[extractors.length];
+            for (int i = 0; i < extractors.length; i++) {
+                Extractor ext = extractors[i];
+                if (ext instanceof TsExtractor) {
+                    wrapped[i] = new LiveTsSyncExtractor(ext);
+                } else {
+                    wrapped[i] = ext;
+                }
+            }
+            return wrapped;
+        }
+    }
+
+    private static final class LiveTsSyncExtractor implements Extractor {
+        private final Extractor delegate;
+        @Nullable
+        private LiveSyncExtractorOutput syncOutput;
+
+        LiveTsSyncExtractor(Extractor delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public boolean sniff(ExtractorInput input) throws IOException {
+            return delegate.sniff(input);
+        }
+
+        @Override
+        public void init(ExtractorOutput output) {
+            this.syncOutput = new LiveSyncExtractorOutput(output);
+            delegate.init(this.syncOutput);
+        }
+
+        @Override
+        public int read(ExtractorInput input, PositionHolder seekPosition) throws IOException {
+            return delegate.read(input, seekPosition);
+        }
+
+        @Override
+        public void seek(long position, long timeUs) {
+            if (syncOutput != null) {
+                syncOutput.resetSyncWindow();
+            }
+            delegate.seek(position, timeUs);
+        }
+
+        @Override
+        public void release() {
+            delegate.release();
+        }
+
+        @Override
+        public Extractor getUnderlyingImplementation() {
+            return delegate.getUnderlyingImplementation();
+        }
+    }
+
+    private static final class LiveSyncExtractorOutput implements ExtractorOutput {
+        private static final long MAX_AUDIO_PRE_KEYFRAME_DROP_US = 4_500_000L;
+        private static final int MAX_DROPPED_AUDIO_SAMPLES = 250;
+
+        private final ExtractorOutput delegate;
+        private volatile boolean tracksEnded = false;
+        private volatile boolean videoTrackExists = false;
+        private volatile boolean seenVideoKeyframe = false;
+        private volatile boolean audioSyncReleased = false;
+        private long firstDroppedAudioUs = C.TIME_UNSET;
+        private int droppedAudioSamples = 0;
+
+        LiveSyncExtractorOutput(ExtractorOutput delegate) {
+            this.delegate = delegate;
+        }
+
+        void resetSyncWindow() {
+            seenVideoKeyframe = false;
+            audioSyncReleased = false;
+            firstDroppedAudioUs = C.TIME_UNSET;
+            droppedAudioSamples = 0;
+        }
+
+        boolean shouldDropAudioSample() {
+            return tracksEnded && videoTrackExists && !seenVideoKeyframe && !audioSyncReleased;
+        }
+
+        @Override
+        public TrackOutput track(int id, int type) {
+            TrackOutput real = delegate.track(id, type);
+            if (type == C.TRACK_TYPE_VIDEO) {
+                videoTrackExists = true;
+                return new VideoKeyframeObserverTrackOutput(real);
+            }
+            if (type == C.TRACK_TYPE_AUDIO) {
+                return new AudioGateTrackOutput(real);
+            }
+            return real;
+        }
+
+        @Override
+        public void endTracks() {
+            tracksEnded = true;
+            delegate.endTracks();
+        }
+
+        @Override
+        public void seekMap(SeekMap seekMap) {
+            delegate.seekMap(seekMap);
+        }
+
+        private final class VideoKeyframeObserverTrackOutput implements TrackOutput {
+            private final TrackOutput real;
+            private boolean formatSeen = false;
+
+            VideoKeyframeObserverTrackOutput(TrackOutput real) {
+                this.real = real;
+            }
+
+            @Override
+            public void format(Format format) {
+                formatSeen = true;
+                real.format(format);
+            }
+
+            @Override
+            public int sampleData(DataReader input, int length, boolean allowEndOfInput) throws IOException {
+                return real.sampleData(input, length, allowEndOfInput);
+            }
+
+            @Override
+            public int sampleData(
+                    DataReader input,
+                    int length,
+                    boolean allowEndOfInput,
+                    int sampleDataPart
+            ) throws IOException {
+                return real.sampleData(input, length, allowEndOfInput, sampleDataPart);
+            }
+
+            @Override
+            public void sampleData(ParsableByteArray data, int length) {
+                real.sampleData(data, length);
+            }
+
+            @Override
+            public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+                real.sampleData(data, length, sampleDataPart);
+            }
+
+            @Override
+            public void sampleMetadata(
+                    long timeUs,
+                    int flags,
+                    int size,
+                    int offset,
+                    @Nullable CryptoData cryptoData
+            ) {
+                if (formatSeen && !seenVideoKeyframe && (flags & C.BUFFER_FLAG_KEY_FRAME) != 0 && size > 0) {
+                    seenVideoKeyframe = true;
+                }
+                real.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+            }
+        }
+
+        private final class AudioGateTrackOutput implements TrackOutput {
+            private final TrackOutput real;
+            private final byte[] scratch = new byte[4096];
+            private boolean inSample = false;
+            private boolean droppingCurrentSample = false;
+
+            AudioGateTrackOutput(TrackOutput real) {
+                this.real = real;
+            }
+
+            @Override
+            public void format(Format format) {
+                real.format(format);
+            }
+
+            @Override
+            public int sampleData(DataReader input, int length, boolean allowEndOfInput) throws IOException {
+                return sampleData(input, length, allowEndOfInput, SAMPLE_DATA_PART_MAIN);
+            }
+
+            @Override
+            public int sampleData(
+                    DataReader input,
+                    int length,
+                    boolean allowEndOfInput,
+                    int sampleDataPart
+            ) throws IOException {
+                if (!inSample) {
+                    inSample = true;
+                    droppingCurrentSample = shouldDropAudioSample();
+                }
+                if (droppingCurrentSample) {
+                    int toRead = Math.min(length, scratch.length);
+                    int read = input.read(scratch, 0, toRead);
+                    if (read == C.RESULT_END_OF_INPUT) {
+                        if (allowEndOfInput) {
+                            return C.RESULT_END_OF_INPUT;
+                        }
+                        throw new EOFException();
+                    }
+                    return read;
+                }
+                return real.sampleData(input, length, allowEndOfInput, sampleDataPart);
+            }
+
+            @Override
+            public void sampleData(ParsableByteArray data, int length) {
+                sampleData(data, length, SAMPLE_DATA_PART_MAIN);
+            }
+
+            @Override
+            public void sampleData(ParsableByteArray data, int length, int sampleDataPart) {
+                if (!inSample) {
+                    inSample = true;
+                    droppingCurrentSample = shouldDropAudioSample();
+                }
+                if (droppingCurrentSample) {
+                    data.skipBytes(length);
+                    return;
+                }
+                real.sampleData(data, length, sampleDataPart);
+            }
+
+            @Override
+            public void sampleMetadata(
+                    long timeUs,
+                    int flags,
+                    int size,
+                    int offset,
+                    @Nullable CryptoData cryptoData
+            ) {
+                boolean drop = droppingCurrentSample;
+                inSample = false;
+                droppingCurrentSample = false;
+                if (drop) {
+                    if (firstDroppedAudioUs == C.TIME_UNSET && timeUs != C.TIME_UNSET) {
+                        firstDroppedAudioUs = timeUs;
+                    }
+                    droppedAudioSamples++;
+                    if (droppedAudioSamples >= MAX_DROPPED_AUDIO_SAMPLES
+                            || (firstDroppedAudioUs != C.TIME_UNSET
+                            && timeUs != C.TIME_UNSET
+                            && (timeUs - firstDroppedAudioUs) >= MAX_AUDIO_PRE_KEYFRAME_DROP_US)) {
+                        audioSyncReleased = true;
+                    }
+                    return;
+                }
+                real.sampleMetadata(timeUs, flags, size, offset, cryptoData);
+            }
+        }
     }
 }

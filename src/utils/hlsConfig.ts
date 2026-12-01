@@ -54,7 +54,7 @@ export function resolveUnifiedStreamUrls(
   isNativeActive: boolean
 ) {
   let playUrl = rawUrl || '';
-  if (!isNativeActive && isLive && playUrl) {
+  if (isLive && playUrl) {
     if (playUrl.includes('/live/') && playUrl.endsWith('.ts')) {
       playUrl = playUrl.replace(/\.ts$/, '.m3u8');
     } else if (playUrl.endsWith('.ts')) {
