@@ -187,8 +187,10 @@ public class AchourNativePlayerView extends FrameLayout {
     private static final int MAX_CONSECUTIVE_DROPPED_FRAMES = 35;
 
     private long getVideoFreezeTimeoutMs() {
-        return AchourStreamUtils.isFireTvStick4K1stGen() ? 2200L : 2600L;
-    }
+    // إعطاء شريحة MediaTek في Fire TV 2018 وقتاً كافياً لاستقبال أول إطار مفتاحي Keyframe دون قطع البث
+    return AchourStreamUtils.isFireTvStick4K1stGen() ? 5500L : 3500L;
+}
+
 
     private void recordDiag(String eventType, String detail, boolean alwaysLog) {
         if (!currentIsLive && !alwaysLog) return;
