@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class AchourNativeBridge {
 
@@ -39,6 +40,7 @@ public class AchourNativeBridge {
     private final WebView webView;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile AchourNativePlayerView playerView;
+    private final AtomicLong singlePlayerRequestSeq = new AtomicLong(0L);
     private final AchourNativePlayerView[] multiSlotViews = new AchourNativePlayerView[4];
     private final boolean[] multiSlotPlayingBeforePause = new boolean[4];
     private final int[] lastSlotX = new int[]{Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
@@ -291,8 +293,9 @@ public class AchourNativeBridge {
             int width,
             int height
     ) {
+        final long requestSeq = singlePlayerRequestSeq.incrementAndGet();
         mainHandler.post(() -> {
-            if (isExitingApp) return;
+            if (isExitingApp || requestSeq != singlePlayerRequestSeq.get()) return;
             externalPlayerLaunchPending = false;
             hasSuspendedSingle = false;
             if (width <= 0 && height <= 0
@@ -511,7 +514,9 @@ public class AchourNativeBridge {
 
     @JavascriptInterface
     public void hidePlayer() {
+        final long requestSeq = singlePlayerRequestSeq.incrementAndGet();
         mainHandler.post(() -> {
+            if (requestSeq != singlePlayerRequestSeq.get()) return;
             wasPlayingBeforePause = false;
             hasSuspendedSingle = false;
             suspendedSingleUrl = "";
