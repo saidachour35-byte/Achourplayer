@@ -41,7 +41,7 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
 
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary;
-import is.xyz.mpv.MPV;
+import is.xyz.mpv.MPVLib;
 
 import org.json.JSONObject;
 
@@ -70,7 +70,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     private static final long MAX_RETRY_DELAY_MS = 5000L;
 
     private ExoPlayer player;
-    private MPV mpvPlayer;
+    private MPVLib mpvPlayer;
     private String currentEngine = "exoplayer";
     private PlayerView playerView;
     private OkHttpDataSource.Factory httpFactory;
@@ -333,7 +333,9 @@ public class NativePlayerActivity extends AppCompatActivity {
                 Log.d(DIAG_TAG, "[ACTIVITY_MPV_ENGINE_ACTIVE] Genuine libmpv engine selected");
                 try {
                     if (mpvPlayer == null) {
-                        mpvPlayer = new MPV(this);
+                        mpvPlayer = MPVLib.INSTANCE;
+                        mpvPlayer.create(this);
+                        mpvPlayer.init();
                     }
                     if (playerView != null) {
                         View videoView = playerView.getVideoSurfaceView();
@@ -348,7 +350,13 @@ public class NativePlayerActivity extends AppCompatActivity {
                                     }
                                 }
                                 @Override
-                                public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}
+                                public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {
+                                    if (mpvPlayer != null) {
+                                        try {
+                                            mpvPlayer.setPropertyString("android-surface-size", width + "x" + height);
+                                        } catch (Exception ignored) {}
+                                    }
+                                }
                                 @Override
                                 public void surfaceDestroyed(android.view.SurfaceHolder holder) {
                                     if (mpvPlayer != null) {
@@ -363,7 +371,7 @@ public class NativePlayerActivity extends AppCompatActivity {
                             }
                         }
                     }
-                    mpvPlayer.command("loadfile", currentUrl);
+                    mpvPlayer.command(new String[]{"loadfile", currentUrl});
                 } catch (Exception e) {
                     Log.e(TAG, "MPV surface/load error", e);
                 }
@@ -371,7 +379,7 @@ public class NativePlayerActivity extends AppCompatActivity {
             } else {
                 if (mpvPlayer != null) {
                     try {
-                        mpvPlayer.close();
+                        mpvPlayer.destroy();
                     } catch (Exception ignored) {}
                     mpvPlayer = null;
                 }
