@@ -18,6 +18,7 @@ import android.widget.FrameLayout;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.DataReader;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -36,18 +37,27 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioCapabilities;
 import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener;
+import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorInput;
@@ -56,6 +66,7 @@ import androidx.media3.extractor.ExtractorsFactory;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.SeekMap;
 import androidx.media3.extractor.TrackOutput;
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.extractor.ts.TsExtractor;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.CaptionStyleCompat;
@@ -74,6 +85,7 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -81,6 +93,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.SSLContext;
@@ -132,6 +145,8 @@ public class AchourNativePlayerView extends FrameLayout {
     private HlsMediaSource.Factory persistentHlsFactory;
     private DefaultMediaSourceFactory liveMediaSourceFactory;
     private HlsMediaSource.Factory liveHlsFactory;
+    private DefaultMediaSourceFactory liveCompatMediaSourceFactory;
+    private HlsMediaSource.Factory liveCompatHlsFactory;
     private DefaultBandwidthMeter sharedBandwidthMeter;
     private static volatile OkHttpClient sharedOkHttpClient;
     private static volatile OkHttpClient multiSlotOkHttpClient;
@@ -140,6 +155,13 @@ public class AchourNativePlayerView extends FrameLayout {
             new LinkedHashMap<String, String>(MAX_REMEMBERED_ALT_URLS, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > MAX_REMEMBERED_ALT_URLS;
+                }
+            };
+    private static final Map<String, Boolean> rememberedCompatTsByUrl =
+            new LinkedHashMap<String, Boolean>(MAX_REMEMBERED_ALT_URLS, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
                     return size() > MAX_REMEMBERED_ALT_URLS;
                 }
             };
@@ -153,19 +175,22 @@ public class AchourNativePlayerView extends FrameLayout {
     private int watchdogTargetGeneration = -1;
     private int startupRecoveryCount = 0;
     private int videoFreezeRecoveryCount = 0;
-    private static final int MAX_VIDEO_FREEZE_RECOVERIES = 2;
+    private static final int MAX_VIDEO_FREEZE_RECOVERIES = 3;
     private boolean needsDecoderRebuildOnRetry = false;
     private int videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
     private int builtVideoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
     private int audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
     private int builtAudioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
 
+    private String originalRequestedUrl = "";
     private String currentUrl = "";
     private String currentOptionsJson = "{}";
     private String forcedStreamKind = AchourStreamUtils.KIND_AUTO;
     private String activeStreamKind = AchourStreamUtils.KIND_PROGRESSIVE;
     private boolean triedContainerSwitch = false;
     private boolean triedFallbackFormat = false;
+    private boolean compatTsMode = false;
+    private volatile boolean currentChannelUsesMp2Audio = false;
     private long pendingResumePositionMs = 0L;
 
     private final boolean isMultiSlot;
@@ -212,9 +237,16 @@ public class AchourNativePlayerView extends FrameLayout {
     private static final int MAX_CONSECUTIVE_DROPPED_FRAMES = 35;
 
     private long getVideoFreezeTimeoutMs() {
-    // إعطاء شريحة MediaTek في Fire TV 2018 وقتاً كافياً لاستقبال أول إطار مفتاحي Keyframe دون قطع البث
-    return AchourStreamUtils.isFireTvStick4K1stGen() ? 5500L : 3500L;
-}
+        // إعطاء شريحة MediaTek في Fire TV 2018 وقتاً كافياً لاستقبال أول إطار مفتاحي Keyframe دون قطع البث
+        return AchourStreamUtils.isFireTvStick4K1stGen() ? 5500L : 3500L;
+    }
+
+    private long getNoVideoFrameTimeoutMs() {
+        if (currentChannelUsesMp2Audio) {
+            return 2500L;
+        }
+        return getVideoFreezeTimeoutMs();
+    }
 
 
     private void recordDiag(String eventType, String detail, boolean alwaysLog) {
@@ -338,6 +370,16 @@ public class AchourNativePlayerView extends FrameLayout {
                 return;
             }
 
+            if (!compatTsMode
+                    && streamProbeTracker.lastHttpStatus >= 200
+                    && streamProbeTracker.lastHttpStatus < 400) {
+                compatTsMode = true;
+                rememberCompatTsForCurrentChannel();
+                recordDiag("STARTUP_COMPAT_TS", "attempt=" + startupRecoveryCount + " mode=" + activeStreamKind, true);
+                setMediaInternal(currentUrl, currentOptionsJson, true);
+                return;
+            }
+
             recordDiag("STARTUP_RECONNECT", "attempt=" + startupRecoveryCount + " final", true);
             setMediaInternal(currentUrl, currentOptionsJson, true);
         }
@@ -405,6 +447,9 @@ public class AchourNativePlayerView extends FrameLayout {
                 return;
             }
             if (audioFallbackStage >= AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC) {
+                return;
+            }
+            if (audioFallbackStage == AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM && audioFirstStartMs > 0L) {
                 return;
             }
             try {
@@ -477,14 +522,41 @@ public class AchourNativePlayerView extends FrameLayout {
         audioRecoveryScheduled = true;
         mainHandler.removeCallbacks(silentAudioCheckRunnable);
 
+        if (audioFallbackStage >= AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC) {
+            recordDiag(
+                    "AUDIO_FALLBACK_EXHAUSTED",
+                    "reason=" + reason
+                            + " audioStage=" + audioFallbackStage
+                            + " videoStage=" + videoFallbackStage
+                            + " aDec=" + cachedAudioDecoderName,
+                    true
+            );
+            return;
+        }
+
+        if (!currentIsLive) {
+            long pos = Math.max(0L, player.getCurrentPosition());
+            if (pos > 2000L) {
+                pendingResumePositionMs = pos;
+            }
+        }
+
+        audioFallbackStage++;
+        rememberAudioStageForCurrentChannel(audioFallbackStage);
+        needsDecoderRebuildOnRetry = true;
+        retryTargetGeneration = playbackGeneration;
+
         recordDiag(
-                "AUDIO_FALLBACK_DIAG",
+                "AUDIO_FALLBACK_ESCALATE",
                 "reason=" + reason
-                        + " audioStage=" + audioFallbackStage
+                        + " nextAudioStage=" + audioFallbackStage
                         + " videoStage=" + videoFallbackStage
                         + " aDec=" + cachedAudioDecoderName,
                 true
         );
+
+        mainHandler.removeCallbacks(retryRunnable);
+        mainHandler.postDelayed(retryRunnable, 150L);
     }
 
     private final Runnable liveVideoFreezeTicker = new Runnable() {
@@ -540,7 +612,7 @@ public class AchourNativePlayerView extends FrameLayout {
                         }
                     }
 
-                    long noVideoFreezeTimeoutMs = getVideoFreezeTimeoutMs();
+                    long noVideoFreezeTimeoutMs = getNoVideoFrameTimeoutMs();
                     boolean audioPlayingLongWithoutVideo =
                             expectsVideo
                                     && totalRenderedVideoFrames == 0L
@@ -616,6 +688,8 @@ public class AchourNativePlayerView extends FrameLayout {
         recordDiag(
                 "VIDEO_FREEZE_RECOVERY",
                 "reason=" + reason
+                        + " compatTs=" + compatTsMode
+                        + " mp2=" + currentChannelUsesMp2Audio
                         + " videoStage=" + videoFallbackStage
                         + " audioStage=" + audioFallbackStage
                         + " vDec=" + cachedVideoDecoderName
@@ -628,6 +702,44 @@ public class AchourNativePlayerView extends FrameLayout {
         final int genAtSchedule = playbackGeneration;
         if (videoFreezeRecoveryCount < MAX_VIDEO_FREEZE_RECOVERIES) {
             videoFreezeRecoveryCount++;
+            boolean isVideoCodecFailure = reason != null && reason.startsWith("VIDEO_CODEC_ERROR");
+            boolean isH264OrUnknownVideo = cachedVideoMime == null
+                    || cachedVideoMime.isEmpty()
+                    || MimeTypes.VIDEO_H264.equalsIgnoreCase(cachedVideoMime);
+
+            if (!compatTsMode && (currentChannelUsesMp2Audio || isH264OrUnknownVideo)) {
+                compatTsMode = true;
+                rememberCompatTsForCurrentChannel();
+                if (isVideoCodecFailure && videoFallbackStage < AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER) {
+                    videoFallbackStage = getNextVideoFallbackStage(videoFallbackStage);
+                    rememberVideoStageForCurrentChannel(videoFallbackStage);
+                    needsDecoderRebuildOnRetry = true;
+                }
+                retryTargetGeneration = playbackGeneration;
+                mainHandler.removeCallbacks(retryRunnable);
+                if (needsDecoderRebuildOnRetry) {
+                    mainHandler.postDelayed(retryRunnable, 150L);
+                } else {
+                    mainHandler.postDelayed(() -> {
+                        videoFreezeRecoveryInProgress = false;
+                        if (genAtSchedule == playbackGeneration && player != null && currentUrl != null && !currentUrl.isEmpty()) {
+                            setMediaInternal(currentUrl, currentOptionsJson, true);
+                        }
+                    }, 150L);
+                }
+                return;
+            }
+
+            if (isH264OrUnknownVideo && videoFallbackStage < AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER) {
+                videoFallbackStage = getNextVideoFallbackStage(videoFallbackStage);
+                rememberVideoStageForCurrentChannel(videoFallbackStage);
+                needsDecoderRebuildOnRetry = true;
+                retryTargetGeneration = playbackGeneration;
+                mainHandler.removeCallbacks(retryRunnable);
+                mainHandler.postDelayed(retryRunnable, 150L);
+                return;
+            }
+
             mainHandler.postDelayed(() -> {
                 videoFreezeRecoveryInProgress = false;
                 if (genAtSchedule == playbackGeneration && player != null && currentUrl != null && !currentUrl.isEmpty()) {
@@ -1227,6 +1339,34 @@ public class AchourNativePlayerView extends FrameLayout {
                         .setTimestampAdjusterInitializationTimeoutMs(2500L)
                         .setLoadErrorHandlingPolicy(liveErrorPolicy);
 
+        // Separate compatibility factories used ONLY when a channel stalls/freezes on standard
+        // non-IDR TS handling (e.g., Open-GOP H.264 + MP2 broadcast channels).
+        int compatTsPayloadFlags =
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS;
+
+        DefaultExtractorsFactory liveCompatExtractorsFactory =
+                new DefaultExtractorsFactory()
+                        .setConstantBitrateSeekingEnabled(false)
+                        .setTsExtractorTimestampSearchBytes(LIVE_TS_SEARCH_BYTES)
+                        .setTsExtractorFlags(compatTsPayloadFlags);
+
+        DefaultHlsExtractorFactory compatHlsExtractorFactory =
+                new DefaultHlsExtractorFactory(compatTsPayloadFlags, true);
+
+        liveCompatMediaSourceFactory =
+                new DefaultMediaSourceFactory(
+                        persistentHttpFactory,
+                        liveCompatExtractorsFactory
+                ).setLoadErrorHandlingPolicy(liveErrorPolicy);
+
+        liveCompatHlsFactory =
+                new HlsMediaSource.Factory(persistentHttpFactory)
+                        .setExtractorFactory(compatHlsExtractorFactory)
+                        .setAllowChunklessPreparation(true)
+                        .setTimestampAdjusterInitializationTimeoutMs(2500L)
+                        .setLoadErrorHandlingPolicy(liveErrorPolicy);
+
         buildExoPlayer(context, initialForLive || isMultiSlot);
     }
 
@@ -1317,22 +1457,37 @@ public class AchourNativePlayerView extends FrameLayout {
         ensurePlayerViewSurface(context, targetUseTexture, false);
 
         configuredForLive = forLive;
-        videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
-        audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
+        videoFallbackStage = Math.max(
+                AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST,
+                Math.min(AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER, videoFallbackStage)
+        );
+        audioFallbackStage = Math.max(
+                AchourRenderersFactory.AUDIO_STAGE_AUTO,
+                Math.min(AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC, audioFallbackStage)
+        );
         builtVideoFallbackStage = videoFallbackStage;
         builtAudioFallbackStage = audioFallbackStage;
 
         DefaultLoadControl loadControl = createLoadControl(forLive);
 
         boolean nextLibAvailable = FfmpegLibrary.isAvailable();
-        recordDiag("NEXTLIB_INIT", "ffmpegAvailable=" + nextLibAvailable + " forLive=" + forLive, true);
+        recordDiag(
+                "NEXTLIB_INIT",
+                "ffmpegAvailable=" + nextLibAvailable
+                        + " forLive=" + forLive
+                        + " vStage=" + builtVideoFallbackStage
+                        + " aStage=" + builtAudioFallbackStage,
+                true
+        );
 
-        DefaultRenderersFactory renderersFactory =
-                new NextRenderersFactory(context)
+        DefaultRenderersFactory renderersFactory = isMultiSlot
+                ? new NextRenderersFactory(context)
                         .setEnableDecoderFallback(true)
                         .setExtensionRendererMode(
                                 DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                         )
+                        .setAllowedVideoJoiningTimeMs(forLive ? 2000L : 5000L)
+                : new CompatNextRenderersFactory(context, builtVideoFallbackStage, builtAudioFallbackStage)
                         .setAllowedVideoJoiningTimeMs(forLive ? 2000L : 5000L);
         if (Build.VERSION.SDK_INT <= 25) {
             renderersFactory
@@ -1526,6 +1681,10 @@ public class AchourNativePlayerView extends FrameLayout {
                     @Nullable DecoderReuseEvaluation decoderReuseEvaluation
             ) {
                 if (format == null) return;
+                if (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(format.sampleMimeType)
+                        || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(format.sampleMimeType)) {
+                    currentChannelUsesMp2Audio = true;
+                }
                 cachedAudioCodec = (format.sampleMimeType != null ? format.sampleMimeType : "")
                         + (format.codecs != null && !format.codecs.isEmpty() ? " (" + format.codecs + ")" : "");
                 cachedAudioSampleRate = Math.max(0, format.sampleRate);
@@ -1817,7 +1976,51 @@ public class AchourNativePlayerView extends FrameLayout {
                     return;
                 }
 
-                // 2. Decoder errors rely on NextRenderersFactory's built-in fallback & standard retry
+                // 2. Per-channel compatibility fallback when a decoder fails on THIS channel
+                if (!isMultiSlot && AchourStreamUtils.isDecoderErrorCode(error.errorCode) && currentUrl != null) {
+                    boolean audioErr = AchourStreamUtils.isAudioError(error);
+                    boolean videoErr = AchourStreamUtils.isVideoError(error);
+                    boolean escalated = false;
+
+                    if (audioErr && !videoErr) {
+                        if (audioFallbackStage < AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC) {
+                            audioFallbackStage++;
+                            rememberAudioStageForCurrentChannel(audioFallbackStage);
+                            escalated = true;
+                        }
+                    } else if (videoErr && !audioErr) {
+                        if (videoFallbackStage < AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER) {
+                            videoFallbackStage = getNextVideoFallbackStage(videoFallbackStage);
+                            rememberVideoStageForCurrentChannel(videoFallbackStage);
+                            escalated = true;
+                        }
+                    } else {
+                        if (audioFallbackStage < AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC) {
+                            audioFallbackStage++;
+                            rememberAudioStageForCurrentChannel(audioFallbackStage);
+                            escalated = true;
+                        }
+                        if (videoFallbackStage < AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER) {
+                            videoFallbackStage = getNextVideoFallbackStage(videoFallbackStage);
+                            rememberVideoStageForCurrentChannel(videoFallbackStage);
+                            escalated = true;
+                        }
+                    }
+
+                    if (escalated) {
+                        if (!currentIsLive) {
+                            long pos = Math.max(0L, player.getCurrentPosition());
+                            if (pos > 2000L) {
+                                pendingResumePositionMs = pos;
+                            }
+                        }
+                        needsDecoderRebuildOnRetry = true;
+                        retryCount++;
+                        retryTargetGeneration = playbackGeneration;
+                        mainHandler.postDelayed(retryRunnable, 150L);
+                        return;
+                    }
+                }
                 if (isMultiSlot && error.errorCode >= PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) {
                     if (retryCount < 2) {
                         retryCount = 2;
@@ -2021,21 +2224,83 @@ public class AchourNativePlayerView extends FrameLayout {
         }
     }
 
+    private static void rememberCompatTs(String url) {
+        if (url == null) return;
+        String key = url.trim();
+        if (key.isEmpty()) return;
+        synchronized (rememberedCompatTsByUrl) {
+            rememberedCompatTsByUrl.put(key, Boolean.TRUE);
+        }
+    }
+
+    private static boolean isRememberedCompatTs(String url) {
+        if (url == null) return false;
+        String key = url.trim();
+        if (key.isEmpty()) return false;
+        synchronized (rememberedCompatTsByUrl) {
+            return Boolean.TRUE.equals(rememberedCompatTsByUrl.get(key));
+        }
+    }
+
+    private void rememberVideoStageForCurrentChannel(int stage) {
+        if (currentUrl != null && !currentUrl.isEmpty()) {
+            AchourStreamUtils.rememberVideoStage(currentUrl, stage);
+        }
+        if (originalRequestedUrl != null && !originalRequestedUrl.isEmpty()) {
+            AchourStreamUtils.rememberVideoStage(originalRequestedUrl, stage);
+        }
+    }
+
+    private void rememberAudioStageForCurrentChannel(int stage) {
+        if (currentUrl != null && !currentUrl.isEmpty()) {
+            AchourStreamUtils.rememberAudioStage(currentUrl, stage);
+        }
+        if (originalRequestedUrl != null && !originalRequestedUrl.isEmpty()) {
+            AchourStreamUtils.rememberAudioStage(originalRequestedUrl, stage);
+        }
+    }
+
+    private void rememberCompatTsForCurrentChannel() {
+        if (currentUrl != null && !currentUrl.isEmpty()) {
+            rememberCompatTs(currentUrl);
+        }
+        if (originalRequestedUrl != null && !originalRequestedUrl.isEmpty()) {
+            rememberCompatTs(originalRequestedUrl);
+        }
+    }
+
     public void setMedia(String url, String optionsJson) {
         triedFallbackFormat = false;
         triedContainerSwitch = false;
         forcedStreamKind = AchourStreamUtils.KIND_AUTO;
-        videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
-        audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
-        videoFreezeRecoveryCount = 0;
-        pendingResumePositionMs = 0L;
-        startupRecoveryCount = 0;
+        originalRequestedUrl = url != null ? url.trim() : "";
         String targetUrl = url;
         String rememberedAlt = getRememberedAlternateUrl(url);
         if (rememberedAlt != null) {
             targetUrl = rememberedAlt;
             triedFallbackFormat = true;
         }
+        if (!isMultiSlot) {
+            int rVideo = Math.max(
+                    AchourStreamUtils.getRememberedVideoStage(originalRequestedUrl),
+                    AchourStreamUtils.getRememberedVideoStage(targetUrl)
+            );
+            int rAudio = Math.max(
+                    AchourStreamUtils.getRememberedAudioStage(originalRequestedUrl),
+                    AchourStreamUtils.getRememberedAudioStage(targetUrl)
+            );
+            videoFallbackStage = rVideo;
+            audioFallbackStage = rAudio;
+            compatTsMode = isRememberedCompatTs(originalRequestedUrl) || isRememberedCompatTs(targetUrl);
+        } else {
+            videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
+            audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
+            compatTsMode = false;
+        }
+        currentChannelUsesMp2Audio = false;
+        videoFreezeRecoveryCount = 0;
+        pendingResumePositionMs = 0L;
+        startupRecoveryCount = 0;
         setMediaInternal(targetUrl, optionsJson, false);
     }
 
@@ -2087,8 +2352,23 @@ public class AchourNativePlayerView extends FrameLayout {
         if (!isFallbackAttempt) {
             retryCount = 0;
             needsDecoderRebuildOnRetry = false;
-            videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
-            audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
+            if (!isMultiSlot) {
+                videoFallbackStage = Math.max(
+                        AchourStreamUtils.getRememberedVideoStage(originalRequestedUrl),
+                        AchourStreamUtils.getRememberedVideoStage(this.currentUrl)
+                );
+                audioFallbackStage = Math.max(
+                        AchourStreamUtils.getRememberedAudioStage(originalRequestedUrl),
+                        AchourStreamUtils.getRememberedAudioStage(this.currentUrl)
+                );
+                compatTsMode = isRememberedCompatTs(originalRequestedUrl)
+                        || isRememberedCompatTs(this.currentUrl);
+            } else {
+                videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
+                audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
+                compatTsMode = false;
+            }
+            currentChannelUsesMp2Audio = false;
             videoFreezeRecoveryCount = 0;
             pendingResumePositionMs = 0L;
             forcedStreamKind = AchourStreamUtils.KIND_AUTO;
@@ -2393,15 +2673,21 @@ public class AchourNativePlayerView extends FrameLayout {
                         ? effectiveStartMs
                         : C.TIME_UNSET;
 
+        boolean useLiveCompatSource = isLiveStream && !isMultiSlot && compatTsMode;
+
         HlsMediaSource.Factory activeHlsFactory =
-                (isLiveStream && liveHlsFactory != null)
+                (isLiveStream && useLiveCompatSource && liveCompatHlsFactory != null)
+                        ? liveCompatHlsFactory
+                        : ((isLiveStream && liveHlsFactory != null)
                         ? liveHlsFactory
-                        : persistentHlsFactory;
+                        : persistentHlsFactory);
 
         DefaultMediaSourceFactory activeMediaFactory =
-                (isLiveStream && liveMediaSourceFactory != null)
+                (isLiveStream && useLiveCompatSource && liveCompatMediaSourceFactory != null)
+                        ? liveCompatMediaSourceFactory
+                        : ((isLiveStream && liveMediaSourceFactory != null)
                         ? liveMediaSourceFactory
-                        : persistentMediaSourceFactory;
+                        : persistentMediaSourceFactory);
 
         if (isHlsStream && activeHlsFactory != null) {
             if (initialPosMs != C.TIME_UNSET) {
@@ -2978,8 +3264,11 @@ public class AchourNativePlayerView extends FrameLayout {
         watchdogTargetGeneration = -1;
         videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST;
         audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_AUTO;
+        compatTsMode = false;
+        currentChannelUsesMp2Audio = false;
         forcedStreamKind = AchourStreamUtils.KIND_AUTO;
         triedContainerSwitch = false;
+        originalRequestedUrl = "";
         currentUrl = "";
         audioFocusEnabled = !isMultiSlot;
         sourceAspectRatio = 0.0f;
@@ -3346,6 +3635,341 @@ public class AchourNativePlayerView extends FrameLayout {
                 }
                 real.sampleMetadata(timeUs, flags, size, offset, cryptoData);
             }
+        }
+    }
+
+    /**
+     * Targeted NextRenderersFactory extension that preserves standard playback for all working
+     * channels while adding:
+     *   1. Audio-only MP2/MP1 (audio/mpeg-L2, audio/mpeg-L1) compatibility inspection and
+     *      NextLib FFmpeg audio fallback without modifying video decoding.
+     *   2. On-demand H.264 capability verification & per-channel fallback when an affected
+     *      H.264 stream fails or freezes on hardware MediaCodec.
+     */
+    private static final class CompatNextRenderersFactory extends NextRenderersFactory {
+
+        private final int videoStage;
+        private final int audioStage;
+        private final boolean forcePcmAudioSink;
+
+        CompatNextRenderersFactory(Context context, int videoStage, int audioStage) {
+            super(context);
+            this.videoStage = videoStage;
+            this.audioStage = audioStage;
+
+            final boolean preferFfmpegVideo = videoStage >= AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
+            final boolean forceFfmpegAudio = audioStage == AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
+            final boolean preferSoftwareAudio = audioStage >= AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC;
+            final boolean legacyFireOs6OrOlder = Build.VERSION.SDK_INT <= 27 || AchourStreamUtils.isFireTvStick4K1stGen();
+            final boolean ffmpegReady = FfmpegLibrary.isAvailable();
+
+            this.forcePcmAudioSink = audioStage >= AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
+
+            setEnableDecoderFallback(true);
+            setExtensionRendererMode(
+                    preferFfmpegVideo
+                            ? EXTENSION_RENDERER_MODE_PREFER
+                            : EXTENSION_RENDERER_MODE_ON
+            );
+
+            setMediaCodecSelector(new MediaCodecSelector() {
+                @Override
+                public List<MediaCodecInfo> getDecoderInfos(
+                        String mimeType,
+                        boolean requiresSecureDecoder,
+                        boolean requiresTunnelingDecoder
+                ) throws MediaCodecUtil.DecoderQueryException {
+                    boolean isAudioMime = mimeType != null && MimeTypes.isAudio(mimeType);
+
+                    // 1. MP2 / MP1 audio only (never video/mpeg2):
+                    //    Inspect device MediaCodec support first; use a compatible non-MTK MediaCodec
+                    //    if present, otherwise fall back to NextLib FfmpegAudioRenderer for audio only.
+                    if (isAudioMime
+                            && !requiresSecureDecoder
+                            && (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(mimeType)
+                            || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(mimeType))) {
+                        List<MediaCodecInfo> deviceDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                                mimeType,
+                                requiresSecureDecoder,
+                                requiresTunnelingDecoder
+                        );
+                        List<MediaCodecInfo> compatibleDecoders = new ArrayList<>();
+                        if (deviceDecoders != null) {
+                            for (MediaCodecInfo info : deviceDecoders) {
+                                if (AchourStreamUtils.isCompatibleAudioMediaCodec(info, mimeType, legacyFireOs6OrOlder)) {
+                                    compatibleDecoders.add(info);
+                                }
+                            }
+                        }
+
+                        if (!forceFfmpegAudio && !compatibleDecoders.isEmpty()) {
+                            Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
+                                    + " using MediaCodec=" + compatibleDecoders.get(0).name
+                                    + " candidates=" + compatibleDecoders.size());
+                            return compatibleDecoders;
+                        }
+
+                        if (ffmpegReady && FfmpegLibrary.supportsFormat(mimeType)) {
+                            Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
+                                    + " deviceDecoders=" + (deviceDecoders != null ? deviceDecoders.size() : 0)
+                                    + " compatibleMediaCodec=" + compatibleDecoders.size()
+                                    + " -> NextLib FFmpeg(" + mimeType + ") audio-only");
+                            return Collections.emptyList();
+                        }
+
+                        return deviceDecoders != null ? deviceDecoders : Collections.emptyList();
+                    }
+
+                    // 2. Per-channel audio-only fallback escalation (never touches video codecs)
+                    if (forceFfmpegAudio
+                            && !requiresSecureDecoder
+                            && isAudioMime
+                            && ffmpegReady
+                            && FfmpegLibrary.supportsFormat(mimeType)) {
+                        return Collections.emptyList();
+                    }
+
+                    if (isAudioMime && preferSoftwareAudio) {
+                        List<MediaCodecInfo> swInfos = MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(
+                                mimeType,
+                                requiresSecureDecoder,
+                                requiresTunnelingDecoder
+                        );
+                        if (swInfos != null && !swInfos.isEmpty()) {
+                            return swInfos;
+                        }
+                    }
+
+                    // 3. Default MediaCodecSelector for all working channels (H.264, HEVC, AAC, AC3, etc.)
+                    return MediaCodecSelector.DEFAULT.getDecoderInfos(
+                            mimeType,
+                            requiresSecureDecoder,
+                            requiresTunnelingDecoder
+                    );
+                }
+            });
+        }
+
+        @Override
+        protected void buildVideoRenderers(
+                Context context,
+                int extensionRendererMode,
+                MediaCodecSelector mediaCodecSelector,
+                boolean enableDecoderFallback,
+                Handler eventHandler,
+                VideoRendererEventListener eventListener,
+                long allowedVideoJoiningTimeMs,
+                ArrayList<Renderer> out
+        ) {
+            super.buildVideoRenderers(
+                    context,
+                    extensionRendererMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    eventHandler,
+                    eventListener,
+                    allowedVideoJoiningTimeMs,
+                    out
+            );
+
+            for (int i = 0; i < out.size(); i++) {
+                Renderer r = out.get(i);
+                if (r != null && r.getClass() == MediaCodecVideoRenderer.class) {
+                    out.set(
+                            i,
+                            new CompatMediaCodecVideoRenderer(
+                                    context,
+                                    getCodecAdapterFactory(),
+                                    mediaCodecSelector,
+                                    allowedVideoJoiningTimeMs,
+                                    enableDecoderFallback,
+                                    eventHandler,
+                                    eventListener,
+                                    MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                                    videoStage
+                            )
+                    );
+                    break;
+                }
+            }
+        }
+
+        @Nullable
+        @Override
+        @SuppressWarnings("deprecation")
+        protected AudioSink buildAudioSink(
+                Context context,
+                boolean enableFloatOutput,
+                boolean enableAudioTrackPlaybackParams
+        ) {
+            if (!forcePcmAudioSink) {
+                return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams);
+            }
+            boolean safePlaybackParams = enableAudioTrackPlaybackParams && Build.VERSION.SDK_INT >= 26;
+            return new DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(safePlaybackParams)
+                    .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                    .build();
+        }
+    }
+
+    private static final class CompatMediaCodecVideoRenderer extends MediaCodecVideoRenderer {
+
+        private final int videoStage;
+
+        CompatMediaCodecVideoRenderer(
+                Context context,
+                MediaCodecAdapter.Factory codecAdapterFactory,
+                MediaCodecSelector mediaCodecSelector,
+                long allowedJoiningTimeMs,
+                boolean enableDecoderFallback,
+                @Nullable Handler eventHandler,
+                @Nullable VideoRendererEventListener eventListener,
+                int maxDroppedFramesToNotify,
+                int videoStage
+        ) {
+            super(
+                    context,
+                    codecAdapterFactory,
+                    mediaCodecSelector,
+                    allowedJoiningTimeMs,
+                    enableDecoderFallback,
+                    eventHandler,
+                    eventListener,
+                    maxDroppedFramesToNotify
+            );
+            this.videoStage = videoStage;
+        }
+
+        @Override
+        protected List<MediaCodecInfo> getDecoderInfos(
+                MediaCodecSelector mediaCodecSelector,
+                Format format,
+                boolean requiresSecureDecoder
+        ) throws MediaCodecUtil.DecoderQueryException {
+            List<MediaCodecInfo> baseInfos = super.getDecoderInfos(
+                    mediaCodecSelector,
+                    format,
+                    requiresSecureDecoder
+            );
+
+            if (baseInfos == null || baseInfos.isEmpty() || format == null) {
+                return baseInfos != null ? baseInfos : Collections.emptyList();
+            }
+
+            if (!MimeTypes.VIDEO_H264.equalsIgnoreCase(format.sampleMimeType)) {
+                return baseInfos;
+            }
+
+            List<MediaCodecInfo> compatibleHw = new ArrayList<>();
+            List<MediaCodecInfo> compatibleSw = new ArrayList<>();
+            List<MediaCodecInfo> incompatible = new ArrayList<>();
+
+            for (MediaCodecInfo info : baseInfos) {
+                AchourStreamUtils.VideoCodecInspection insp =
+                        AchourStreamUtils.inspectVideoDecoder(info, format);
+                boolean compat = videoStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST
+                        ? (insp.profileSupported && insp.colorFormatSupported)
+                        : (insp.profileSupported && insp.colorFormatSupported
+                        && (insp.sizeAndRateSupported || format.frameRate <= 0f || format.frameRate > 60f));
+                if (compat) {
+                    if (insp.hardwareAccelerated && !insp.softwareOnly) {
+                        compatibleHw.add(info);
+                    } else {
+                        compatibleSw.add(info);
+                    }
+                } else {
+                    incompatible.add(info);
+                }
+            }
+
+            // Default stage for working H.264 channels: keep baseInfos completely untouched when
+            // at least one hardware H.264 decoder is compatible. Only fall back if NO HW decoder
+            // supports this H.264 stream (e.g. High10 / High4:2:2 / unsupported profile).
+            if (videoStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST) {
+                if (!compatibleHw.isEmpty()) {
+                    return baseInfos;
+                }
+                if (!compatibleSw.isEmpty()) {
+                    Log.w(DIAG_TAG, "[H264_COMPAT_FALLBACK] No compatible HW AVC decoder for "
+                            + AchourStreamUtils.formatVideoDetails(format)
+                            + " -> using SW MediaCodec=" + compatibleSw.get(0).name);
+                    List<MediaCodecInfo> ordered = new ArrayList<>(baseInfos.size());
+                    ordered.addAll(compatibleSw);
+                    ordered.addAll(incompatible);
+                    return ordered;
+                }
+                if (!requiresSecureDecoder
+                        && FfmpegLibrary.isAvailable()
+                        && FfmpegLibrary.supportsFormat(MimeTypes.VIDEO_H264)) {
+                    Log.w(DIAG_TAG, "[H264_COMPAT_FALLBACK] No compatible MediaCodec for "
+                            + AchourStreamUtils.formatVideoDetails(format)
+                            + " -> yielding to NextLib FfmpegVideoRenderer");
+                    return Collections.emptyList();
+                }
+                return baseInfos;
+            }
+
+            // Per-channel H.264 fallback stage (only after HW failure/freeze on this specific channel)
+            if (compatibleSw.isEmpty()
+                    && !requiresSecureDecoder
+                    && FfmpegLibrary.isAvailable()
+                    && FfmpegLibrary.supportsFormat(MimeTypes.VIDEO_H264)) {
+                return Collections.emptyList();
+            }
+            List<MediaCodecInfo> ordered = new ArrayList<>(baseInfos.size());
+            ordered.addAll(compatibleSw);
+            ordered.addAll(compatibleHw);
+            ordered.addAll(incompatible);
+            return ordered;
+        }
+
+        @Override
+        protected DecoderReuseEvaluation canReuseCodec(
+                MediaCodecInfo codecInfo,
+                Format oldFormat,
+                Format newFormat
+        ) {
+            DecoderReuseEvaluation eval = super.canReuseCodec(codecInfo, oldFormat, newFormat);
+            if (!AchourStreamUtils.isLegacyFireTvOrApi25() || codecInfo == null || newFormat == null) {
+                return eval;
+            }
+            if (!MimeTypes.VIDEO_H264.equalsIgnoreCase(newFormat.sampleMimeType)) {
+                return eval;
+            }
+            String lowerName = codecInfo.name != null ? codecInfo.name.toLowerCase(Locale.ROOT) : "";
+            boolean isMtkCodec = lowerName.startsWith("omx.mtk.");
+            boolean resChanged = oldFormat != null
+                    && (oldFormat.width != newFormat.width || oldFormat.height != newFormat.height);
+            boolean colorChanged = oldFormat != null
+                    && !colorInfoEquals(oldFormat.colorInfo, newFormat.colorInfo);
+            boolean profileChanged = oldFormat != null
+                    && (!Objects.equals(oldFormat.sampleMimeType, newFormat.sampleMimeType)
+                    || !Objects.equals(oldFormat.codecs, newFormat.codecs));
+
+            if (eval.result != DecoderReuseEvaluation.REUSE_RESULT_NO
+                    && (resChanged || colorChanged || profileChanged
+                    || (isMtkCodec && eval.result != DecoderReuseEvaluation.REUSE_RESULT_YES_WITHOUT_RECONFIGURATION))) {
+                return new DecoderReuseEvaluation(
+                        codecInfo.name,
+                        oldFormat,
+                        newFormat,
+                        DecoderReuseEvaluation.REUSE_RESULT_NO,
+                        DecoderReuseEvaluation.DISCARD_REASON_WORKAROUND
+                );
+            }
+            return eval;
+        }
+
+        private static boolean colorInfoEquals(@Nullable ColorInfo a, @Nullable ColorInfo b) {
+            if (a == b) return true;
+            if (a == null || b == null) return false;
+            return a.colorSpace == b.colorSpace
+                    && a.colorRange == b.colorRange
+                    && a.colorTransfer == b.colorTransfer
+                    && a.lumaBitdepth == b.lumaBitdepth
+                    && a.chromaBitdepth == b.chromaBitdepth;
         }
     }
 }
