@@ -1071,7 +1071,8 @@ public class AchourNativePlayerView extends FrameLayout {
     private boolean shouldUseTextureViewForCurrentState() {
         // Keep SurfaceView fixed across Fire TV Live, 4K, HEVC, and phone playback (matching legacy layout
         // view_achour_player.xml) so channel zaps never swap TextureView <-> SurfaceView or recreate PlayerView.
-        return false;
+        return Build.VERSION.SDK_INT <= 25
+        && AchourStreamUtils.isFireTvStick4K1stGen();
     }
 
     private void ensurePlayerViewSurface(Context context, boolean useTextureView, boolean forceRecreate) {
