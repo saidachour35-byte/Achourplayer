@@ -41,7 +41,6 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.ui.PlayerView;
 
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary;
-import is.xyz.mpv.MPVLib;
 
 import org.json.JSONObject;
 
@@ -70,7 +69,6 @@ public class NativePlayerActivity extends AppCompatActivity {
     private static final long MAX_RETRY_DELAY_MS = 5000L;
 
     private ExoPlayer player;
-    private MPVLib mpvPlayer;
     private String currentEngine = "exoplayer";
     private PlayerView playerView;
     private OkHttpDataSource.Factory httpFactory;
@@ -327,63 +325,6 @@ public class NativePlayerActivity extends AppCompatActivity {
             }
             String engine = options.optString("engine", "exoplayer");
             currentEngine = engine;
-            if ("mpv".equalsIgnoreCase(engine)) {
-                videoFallbackStage = AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
-                audioFallbackStage = AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
-                Log.d(DIAG_TAG, "[ACTIVITY_MPV_ENGINE_ACTIVE] Genuine libmpv engine selected");
-                try {
-                    if (mpvPlayer == null) {
-                        mpvPlayer = MPVLib.INSTANCE;
-                        mpvPlayer.create(this);
-                        mpvPlayer.init();
-                    }
-                    if (playerView != null) {
-                        View videoView = playerView.getVideoSurfaceView();
-                        if (videoView instanceof android.view.SurfaceView) {
-                            ((android.view.SurfaceView) videoView).getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
-                                @Override
-                                public void surfaceCreated(android.view.SurfaceHolder holder) {
-                                    if (mpvPlayer != null) {
-                                        try {
-                                            mpvPlayer.attachSurface(holder.getSurface());
-                                        } catch (Exception ignored) {}
-                                    }
-                                }
-                                @Override
-                                public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {
-                                    if (mpvPlayer != null) {
-                                        try {
-                                            mpvPlayer.setPropertyString("android-surface-size", width + "x" + height);
-                                        } catch (Exception ignored) {}
-                                    }
-                                }
-                                @Override
-                                public void surfaceDestroyed(android.view.SurfaceHolder holder) {
-                                    if (mpvPlayer != null) {
-                                        try {
-                                            mpvPlayer.detachSurface();
-                                        } catch (Exception ignored) {}
-                                    }
-                                }
-                            });
-                            if (((android.view.SurfaceView) videoView).getHolder().getSurface() != null && ((android.view.SurfaceView) videoView).getHolder().getSurface().isValid()) {
-                                mpvPlayer.attachSurface(((android.view.SurfaceView) videoView).getHolder().getSurface());
-                            }
-                        }
-                    }
-                    mpvPlayer.command(new String[]{"loadfile", currentUrl});
-                } catch (Exception e) {
-                    Log.e(TAG, "MPV surface/load error", e);
-                }
-                return; // Ensure ExoPlayer is never initialized or loaded when MPV is selected
-            } else {
-                if (mpvPlayer != null) {
-                    try {
-                        mpvPlayer.destroy();
-                    } catch (Exception ignored) {}
-                    mpvPlayer = null;
-                }
-            }
         } catch (Exception exception) {
             Log.w(TAG, "Could not parse playback options", exception);
         }
@@ -492,8 +433,8 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         DefaultLoadControl loadControl = isLiveStream
                 ? new DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(4500, 18000, 750, 1250)
-                        .setTargetBufferBytes(18 * 1024 * 1024)
+                        .setBufferDurationsMs(3000, 15000, 1500, 1000)
+                        .setTargetBufferBytes(12 * 1024 * 1024)
                         .setPrioritizeTimeOverSizeThresholds(true)
                         .setBackBuffer(2000, false)
                         .build()
@@ -506,7 +447,7 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         DefaultRenderersFactory renderersFactory =
                 new AchourRenderersFactory(this, videoFallbackStage, audioFallbackStage)
-                        .setAllowedVideoJoiningTimeMs(isLiveStream ? 700L : 5000L);
+                        .setAllowedVideoJoiningTimeMs(isLiveStream ? 2000L : 5000L);
 
         DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
         trackSelector.setParameters(
@@ -933,13 +874,6 @@ public class NativePlayerActivity extends AppCompatActivity {
         if (player != null) {
             player.release();
             player = null;
-        }
-
-        if (mpvPlayer != null) {
-            try {
-                mpvPlayer.destroy();
-            } catch (Exception ignored) {}
-            mpvPlayer = null;
         }
 
         super.onDestroy();

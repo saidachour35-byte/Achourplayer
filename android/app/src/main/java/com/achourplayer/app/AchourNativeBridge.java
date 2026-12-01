@@ -807,7 +807,7 @@ public class AchourNativeBridge {
     }
 
     // =========================================================================
-    // External Players Support (VLC, MX Player, Nova, Just Player, MPV, Custom)
+    // External Players Support (VLC, MX Player, Nova, Just Player, Custom)
     // =========================================================================
 
     private boolean isPackageInstalledInternal(String packageName) {

@@ -104,7 +104,6 @@ const EXTRA_KNOWN_PACKAGE_ALIASES: Array<{ keywords: string[]; packageName: stri
   { keywords: ['wuffy'], packageName: 'co.wuffy.player' },
   { keywords: ['nova'], packageName: 'org.courville.nova' },
   { keywords: ['just player', 'justplayer'], packageName: 'com.brouken.player' },
-  { keywords: ['mpv'], packageName: 'is.xyz.mpv' },
   { keywords: ['playerxtreme', 'player xtreme'], packageName: 'xyz.playerxtreme.media' },
   { keywords: ['bsplayer', 'bs player'], packageName: 'com.bsplayer.bspandroid.free', fallbackPackages: ['com.bsplayer.bspandroid.full'] },
   { keywords: ['nplayer'], packageName: 'com.newin.nplayer.pro' },

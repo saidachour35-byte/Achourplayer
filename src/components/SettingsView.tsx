@@ -97,7 +97,6 @@ export const DEFAULT_PLAYERS = Array.from(new Set([
   'Achour Player (مدمج - Native)',
   'ExoPlayer',
   'IJK Player',
-  'MPV Player',
   ...EXTERNAL_PLAYER_PROFILES.map((p) => p.id),
 ]));
 
@@ -1342,7 +1341,6 @@ export default function SettingsView({ onBack, settings, onUpdateSettings, userI
       { id: 'ExoPlayer', name: 'ExoPlayer / Media3', desc: t('engine_exo_desc') },
       { id: 'Achour Player (مدمج - Native)', name: 'Achour 4K Native', desc: t('engine_achour_desc') },
       { id: 'IJK Player', name: 'FFmpeg / IJK', desc: t('engine_ijk_desc') },
-      { id: 'MPV Player', name: 'MPV Bitrate', desc: t('engine_mpv_desc') },
     ];
     const externalApps = EXTERNAL_PLAYER_PROFILES;
     const customList = (settings.externalPlayers || []).filter(p => !DEFAULT_PLAYERS.includes(p) && !/libvlc/i.test(p));

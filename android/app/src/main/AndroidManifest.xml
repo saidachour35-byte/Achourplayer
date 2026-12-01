@@ -44,7 +44,6 @@
         <package android:name="com.mxtech.videoplayer.pro" />
         <package android:name="org.courville.nova" />
         <package android:name="com.brouken.player" />
-        <package android:name="is.xyz.mpv" />
         <package android:name="org.xbmc.kodi" />
         <package android:name="net.gtvbox.videoplayer" />
         <package android:name="com.kmplayer" />
