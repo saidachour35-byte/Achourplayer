@@ -10,6 +10,8 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.media.MediaFormat;
 import android.view.LayoutInflater;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.FrameLayout;
 
@@ -34,6 +36,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -101,7 +104,11 @@ public class AchourNativePlayerView extends FrameLayout {
     private PlayerView playerView;
     private AspectRatioFrameLayout contentFrame;
     private boolean playerViewUsingTexture = false;
-    private boolean currentStreamConfirmed4k = false;
+    private SurfaceHolder attachedSurfaceHolder;
+    private volatile long channelSwitchStartMs = 0L;
+    private volatile long audioFirstStartMs = 0L;
+    private volatile long firstVideoFrameMs = 0L;
+    private volatile String cachedVideoMime = "";
 
     private final AchourStreamUtils.StreamProbeTracker streamProbeTracker =
             new AchourStreamUtils.StreamProbeTracker();
@@ -303,7 +310,7 @@ public class AchourNativePlayerView extends FrameLayout {
                 if (altUrl != null) {
                     triedFallbackFormat = true;
                     forcedStreamKind = AchourStreamUtils.KIND_AUTO;
-                    recordDiag("STARTUP_ALT_FORMAT", "altUrl=" + altUrl, true);
+                    recordDiag("STARTUP_ALT_FORMAT", "altTarget=" + AchourStreamUtils.redactUrlForLog(altUrl), true);
                     setMediaInternal(altUrl, currentOptionsJson, true);
                     return;
                 }
@@ -312,7 +319,7 @@ public class AchourNativePlayerView extends FrameLayout {
             if (!triedContainerSwitch && AchourStreamUtils.KIND_PROGRESSIVE.equals(activeStreamKind)) {
                 triedContainerSwitch = true;
                 forcedStreamKind = AchourStreamUtils.KIND_HLS;
-                recordDiag("STARTUP_FORCE_HLS", "url=" + currentUrl, true);
+                recordDiag("STARTUP_FORCE_HLS", "target=" + AchourStreamUtils.redactUrlForLog(currentUrl), true);
                 setMediaInternal(currentUrl, currentOptionsJson, true);
                 return;
             }
@@ -533,11 +540,12 @@ public class AchourNativePlayerView extends FrameLayout {
                         }
                     }
 
+                    long noVideoFreezeTimeoutMs = getVideoFreezeTimeoutMs();
                     boolean audioPlayingLongWithoutVideo =
                             expectsVideo
                                     && totalRenderedVideoFrames == 0L
                                     && readyEpochMs > 0L
-                                    && (now - readyEpochMs) >= 3500L;
+                                    && (now - readyEpochMs) >= noVideoFreezeTimeoutMs;
 
                     if (initialFramesRenderedThenFrozen
                             || heavyFrameDropsWhileStalled
@@ -589,10 +597,13 @@ public class AchourNativePlayerView extends FrameLayout {
         if (currentStage >= AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER) {
             return AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
         }
-        if ((AchourStreamUtils.isFireTvStick4K1stGen() || Build.VERSION.SDK_INT <= 25)
-                && currentStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST
-                && FfmpegLibrary.isAvailable()) {
-            return AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
+        if (currentStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST) {
+            String videoMime = cachedVideoMime != null && !cachedVideoMime.isEmpty()
+                    ? cachedVideoMime
+                    : MimeTypes.VIDEO_H264;
+            if (!AchourStreamUtils.hasSoftwareVideoDecoder(videoMime) && FfmpegLibrary.isAvailable()) {
+                return AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
+            }
         }
         return currentStage + 1;
     }
@@ -1017,18 +1028,50 @@ public class AchourNativePlayerView extends FrameLayout {
         cancelStaleHttpCallsBefore(Integer.MAX_VALUE);
     }
 
+    private final SurfaceHolder.Callback surfaceDiagCallback = new SurfaceHolder.Callback() {
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            recordLiveDiag("SURFACE_CREATED", "type=SurfaceView isValid=" + (holder != null && holder.getSurface() != null && holder.getSurface().isValid()));
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            recordLiveDiag("SURFACE_CHANGED", "fmt=" + format + " size=" + width + "x" + height);
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            recordLiveDiag("SURFACE_DESTROYED", "type=SurfaceView");
+        }
+    };
+
+    private void detachSurfaceDiagnostics() {
+        if (attachedSurfaceHolder != null) {
+            try {
+                attachedSurfaceHolder.removeCallback(surfaceDiagCallback);
+            } catch (Exception ignored) {
+            }
+            attachedSurfaceHolder = null;
+        }
+    }
+
+    private void attachSurfaceDiagnostics(@Nullable PlayerView pv) {
+        detachSurfaceDiagnostics();
+        if (pv == null) return;
+        View videoSurface = pv.getVideoSurfaceView();
+        if (videoSurface instanceof SurfaceView) {
+            SurfaceHolder holder = ((SurfaceView) videoSurface).getHolder();
+            if (holder != null) {
+                holder.addCallback(surfaceDiagCallback);
+                attachedSurfaceHolder = holder;
+            }
+        }
+    }
+
     private boolean shouldUseTextureViewForCurrentState() {
-        if (isMultiSlot) {
-            return false;
-        }
-        boolean isLegacyFireOrApi25 = AchourStreamUtils.isFireTvStick4K1stGen() || Build.VERSION.SDK_INT <= 25;
-        if (!isLegacyFireOrApi25) {
-            return false;
-        }
-        if (currentStreamConfirmed4k && videoFallbackStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST) {
-            return false;
-        }
-        return true;
+        // Keep SurfaceView fixed across Fire TV Live, 4K, HEVC, and phone playback (matching legacy layout
+        // view_achour_player.xml) so channel zaps never swap TextureView <-> SurfaceView or recreate PlayerView.
+        return false;
     }
 
     private void ensurePlayerViewSurface(Context context, boolean useTextureView, boolean forceRecreate) {
@@ -1037,12 +1080,14 @@ public class AchourNativePlayerView extends FrameLayout {
         }
         ExoPlayer existingPlayer = this.player;
         if (playerView != null) {
+            detachSurfaceDiagnostics();
             try {
                 playerView.setKeepScreenOn(false);
                 playerView.setPlayer(null);
             } catch (Exception ignored) {
             }
             removeView(playerView);
+            recordDiag("SURFACE_VIEW_RECREATE", "useTexture=" + useTextureView + " force=" + forceRecreate, true);
         }
 
         int layoutId = useTextureView
@@ -1084,6 +1129,8 @@ public class AchourNativePlayerView extends FrameLayout {
                         LayoutParams.MATCH_PARENT
                 )
         );
+        attachSurfaceDiagnostics(playerView);
+        recordDiag("SURFACE_INIT", "type=" + (useTextureView ? "TextureView" : "SurfaceView"), true);
 
         if (existingPlayer != null) {
             playerView.setPlayer(existingPlayer);
@@ -1182,7 +1229,7 @@ public class AchourNativePlayerView extends FrameLayout {
                 new HlsMediaSource.Factory(persistentHttpFactory)
                         .setExtractorFactory(hlsExtractorFactory)
                         .setAllowChunklessPreparation(true)
-                        .setTimestampAdjusterInitializationTimeoutMs(5000L)
+                        .setTimestampAdjusterInitializationTimeoutMs(2500L)
                         .setLoadErrorHandlingPolicy(liveErrorPolicy);
 
         buildExoPlayer(context, initialForLive || isMultiSlot);
@@ -1257,7 +1304,8 @@ public class AchourNativePlayerView extends FrameLayout {
         stopMultiSlotWatchdog();
         stopLiveVideoFreezeWatchdog();
 
-        boolean videoStageChanged = builtVideoFallbackStage != videoFallbackStage;
+        boolean leavingFfmpegVideo = builtVideoFallbackStage == AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER
+                && videoFallbackStage != AchourRenderersFactory.VIDEO_STAGE_FFMPEG_PREFER;
         boolean targetUseTexture = shouldUseTextureViewForCurrentState();
 
         if (playerView != null) {
@@ -1272,9 +1320,9 @@ public class AchourNativePlayerView extends FrameLayout {
             player = null;
         }
 
-        // Recreate PlayerView whenever surface type changes OR video decoder stage changes
-        // (avoids NextLib FfmpegVideoRenderer ANativeWindow_lock BufferQueue deadlock when switching back to MediaCodec).
-        ensurePlayerViewSurface(context, targetUseTexture, videoStageChanged);
+        // Keep PlayerView fixed during Live channel switches; only recreate if transitioning out of
+        // NextLib FfmpegVideoRenderer (ANativeWindow_lock BufferQueue) back to MediaCodec.
+        ensurePlayerViewSurface(context, targetUseTexture, leavingFfmpegVideo);
 
         configuredForLive = forLive;
         builtVideoFallbackStage = videoFallbackStage;
@@ -1307,8 +1355,8 @@ public class AchourNativePlayerView extends FrameLayout {
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(baseSourceFactory)
-                .setReleaseTimeoutMs(1200L)
-                .setDetachSurfaceTimeoutMs(1000L);
+                .setReleaseTimeoutMs(2000L)
+                .setDetachSurfaceTimeoutMs(1500L);
 
         if (sharedBandwidthMeter != null) {
             builder.setBandwidthMeter(sharedBandwidthMeter);
@@ -1445,7 +1493,8 @@ public class AchourNativePlayerView extends FrameLayout {
                     @Nullable DecoderReuseEvaluation decoderReuseEvaluation
             ) {
                 if (format == null) return;
-                cachedVideoCodec = (format.sampleMimeType != null ? format.sampleMimeType : "")
+                cachedVideoMime = format.sampleMimeType != null ? format.sampleMimeType : "";
+                cachedVideoCodec = cachedVideoMime
                         + (format.codecs != null && !format.codecs.isEmpty() ? " (" + format.codecs + ")" : "");
                 if (format.width > 0 && format.height > 0) {
                     cachedVideoResolution = format.width + "x" + format.height;
@@ -1458,27 +1507,10 @@ public class AchourNativePlayerView extends FrameLayout {
                 }
                 recordDiag(
                         "VIDEO_FORMAT",
-                        "codec=" + cachedVideoCodec
-                                + " res=" + cachedVideoResolution
-                                + " fps=" + cachedVideoFps
-                                + " bitrate=" + cachedVideoBitrate,
+                        AchourStreamUtils.formatVideoDetails(format)
+                                + (decoderReuseEvaluation != null ? " reuse=" + decoderReuseEvaluation.result : ""),
                         false
                 );
-
-                // If Fire TV Stick 4K 1st Gen (AFTMM) plays a true 4K stream in hardware mode, promote
-                // SurfaceView cleanly for direct HWC throughput while keeping <=1080p on TextureView.
-                if (!isMultiSlot
-                        && !currentStreamConfirmed4k
-                        && AchourStreamUtils.isFireTvStick4K1stGen()
-                        && builtVideoFallbackStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST
-                        && (format.width > 1920 || format.height > 1088)) {
-                    currentStreamConfirmed4k = true;
-                    mainHandler.post(() -> {
-                        if (player != null && !shouldUseTextureViewForCurrentState()) {
-                            ensurePlayerViewSurface(getContext(), false, false);
-                        }
-                    });
-                }
 
                 // Fire TV Stick 4K 1st Gen (AFTMM / MT8695 / API 25): OMX.MTK.VIDEO.DECODER.AVC and
                 // Binder-based OMX.google.h264.decoder cause slow-motion A+V playback and 10-15s freeze
@@ -1533,15 +1565,57 @@ public class AchourNativePlayerView extends FrameLayout {
             }
 
             @Override
+            public void onAudioTrackInitialized(EventTime eventTime, AudioSink.AudioTrackConfig audioTrackConfig) {
+                if (!currentIsLive || isMultiSlot || audioTrackConfig == null) return;
+                recordLiveDiag(
+                        "AUDIO_TRACK_INIT",
+                        "enc=" + audioTrackConfig.encoding
+                                + " sr=" + audioTrackConfig.sampleRate
+                                + " chCfg=" + audioTrackConfig.channelConfig
+                                + " buf=" + audioTrackConfig.bufferSize
+                                + " aDec=" + cachedAudioDecoderName
+                );
+            }
+
+            @Override
+            public void onAudioPositionAdvancing(EventTime eventTime, long playoutStartSystemTimeMs) {
+                if (!currentIsLive || isMultiSlot || audioFirstStartMs > 0L) return;
+                audioFirstStartMs = System.currentTimeMillis();
+                long audioStartDeltaMs = channelSwitchStartMs > 0L
+                        ? (audioFirstStartMs - channelSwitchStartMs)
+                        : -1L;
+                recordLiveDiag(
+                        "AUDIO_STARTED",
+                        "deltaMs=" + audioStartDeltaMs
+                                + " aCodec=" + cachedAudioCodec
+                                + " aDec=" + cachedAudioDecoderName
+                );
+            }
+
+            @Override
+            public void onSurfaceSizeChanged(EventTime eventTime, int width, int height) {
+                recordLiveDiag("SURFACE_SIZE", width + "x" + height);
+            }
+
+            @Override
             public void onRenderedFirstFrame(EventTime eventTime, Object output, long renderTimeMs) {
-                lastVideoFrameRenderedTimeMs = System.currentTimeMillis();
+                long now = System.currentTimeMillis();
+                lastVideoFrameRenderedTimeMs = now;
+                if (firstVideoFrameMs == 0L) {
+                    firstVideoFrameMs = now;
+                }
                 totalRenderedVideoFrames++;
                 consecutiveDroppedVideoFrames = 0;
+                long firstFrameDeltaMs = channelSwitchStartMs > 0L ? (now - channelSwitchStartMs) : -1L;
+                long avDeltaMs = audioFirstStartMs > 0L ? (now - audioFirstStartMs) : -1L;
                 recordLiveDiag(
                         "FIRST_FRAME_RENDERED",
                         "vDec=" + cachedVideoDecoderName
+                                + " vCodec=" + cachedVideoCodec
+                                + " res=" + cachedVideoResolution
                                 + " vStage=" + builtVideoFallbackStage
-                                + " renderTimeMs=" + renderTimeMs
+                                + " switchToFrameMs=" + firstFrameDeltaMs
+                                + " audioToFrameMs=" + avDeltaMs
                 );
             }
 
@@ -1604,7 +1678,7 @@ public class AchourNativePlayerView extends FrameLayout {
                 recordDiag(
                         "LOAD_ERROR",
                         "type=" + mediaLoadData.dataType
-                                 + " uri=" + (loadEventInfo.uri != null ? loadEventInfo.uri : "")
+                                 + " target=" + (loadEventInfo.uri != null ? AchourStreamUtils.redactUrlForLog(loadEventInfo.uri.toString()) : "")
                                  + " durMs=" + loadEventInfo.loadDurationMs
                                  + " canceled=" + wasCanceled
                                  + " http=" + streamProbeTracker.lastHttpStatus
@@ -1757,7 +1831,8 @@ public class AchourNativePlayerView extends FrameLayout {
                     }
                     recordDiag(
                             "CONTAINER_SWITCH",
-                            "from=" + activeStreamKind + " to=" + forcedStreamKind + " url=" + targetUrl,
+                            "from=" + activeStreamKind + " to=" + forcedStreamKind
+                                    + " target=" + AchourStreamUtils.redactUrlForLog(targetUrl),
                             true
                     );
                     setMediaInternal(targetUrl, currentOptionsJson, true);
@@ -1963,6 +2038,7 @@ public class AchourNativePlayerView extends FrameLayout {
         if (playerView != null) {
             playerView.setPlayer(player);
             applyResizeMode();
+            recordLiveDiag("SURFACE_REATTACHED", "useTexture=" + playerViewUsingTexture + " vStage=" + builtVideoFallbackStage);
         }
     }
 
@@ -2050,12 +2126,12 @@ public class AchourNativePlayerView extends FrameLayout {
         boolean previousWasReady = hasReachedReadyForCurrentMedia;
         boolean hadPreviousError = cachedHasError || (player != null && player.getPlayerError() != null);
         playbackGeneration++;
+        channelSwitchStartMs = System.currentTimeMillis();
+        audioFirstStartMs = 0L;
+        firstVideoFrameMs = 0L;
         this.currentUrl = url.trim();
         this.currentOptionsJson =
                 optionsJson == null ? "{}" : optionsJson;
-        if (!isFallbackAttempt) {
-            currentStreamConfirmed4k = false;
-        }
 
         if (getVisibility() != VISIBLE) {
             setVisibility(VISIBLE);
@@ -2110,6 +2186,7 @@ public class AchourNativePlayerView extends FrameLayout {
         cachedVideoResolution = "";
         cachedAudioTracksJson = "[]";
         cachedSubtitleTracksJson = "[]";
+        cachedVideoMime = "";
         cachedVideoCodec = "";
         cachedAudioCodec = "";
         cachedVideoDecoderName = "";
@@ -2362,7 +2439,7 @@ public class AchourNativePlayerView extends FrameLayout {
         }
 
         if (!isMultiSlot) {
-            boolean shouldStopBeforeSwitch = isFallbackAttempt || !isLiveStream || hadPreviousError || hadPreviousMedia;
+            boolean shouldStopBeforeSwitch = isFallbackAttempt || !isLiveStream || hadPreviousError;
             if (shouldStopBeforeSwitch) {
                 try {
                     if (player.getPlaybackState() != Player.STATE_IDLE) {
@@ -2981,7 +3058,6 @@ public class AchourNativePlayerView extends FrameLayout {
         forcedStreamKind = AchourStreamUtils.KIND_AUTO;
         triedContainerSwitch = false;
         currentUrl = "";
-        currentStreamConfirmed4k = false;
         audioFocusEnabled = !isMultiSlot;
         sourceAspectRatio = 0.0f;
 
@@ -3001,6 +3077,7 @@ public class AchourNativePlayerView extends FrameLayout {
         cachedVideoResolution = "";
         cachedAudioTracksJson = "[]";
         cachedSubtitleTracksJson = "[]";
+        cachedVideoMime = "";
         cachedVideoCodec = "";
         cachedAudioCodec = "";
         cachedVideoDecoderName = "";
@@ -3058,6 +3135,7 @@ public class AchourNativePlayerView extends FrameLayout {
         cachedAudioTracksJson = "[]";
         cachedSubtitleTracksJson = "[]";
 
+        detachSurfaceDiagnostics();
         if (playerView != null) {
             playerView.setKeepScreenOn(false);
             playerView.setPlayer(null);

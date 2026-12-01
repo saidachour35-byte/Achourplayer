@@ -1,19 +1,29 @@
 package com.achourplayer.app;
 
+import android.media.MediaCodecInfo.CodecCapabilities;
+import android.media.MediaCodecInfo.CodecProfileLevel;
+import android.media.MediaCodecInfo.VideoCapabilities;
+import android.media.MediaCodecList;
 import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
+import android.util.Pair;
 
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -24,11 +34,12 @@ import okhttp3.ResponseBody;
 
 /**
  * Shared stream detection, HTTP header normalization, redirect/Content-Type inspection,
- * and deep exception diagnostics for native Android IPTV playback.
+ * API-25-safe MediaCodec capability checks, and deep exception diagnostics for native Android IPTV playback.
  */
 public final class AchourStreamUtils {
 
     private static final String TAG = "AchourStreamUtils";
+    private static final int HEVC_PROFILE_MAIN10_HDR10_PLUS = 0x2000;
 
     public static final String KIND_AUTO = "auto";
     public static final String KIND_HLS = "hls";
@@ -44,6 +55,34 @@ public final class AchourStreamUtils {
         String device = Build.DEVICE != null ? Build.DEVICE.toLowerCase(Locale.ROOT) : "";
         String hardware = Build.HARDWARE != null ? Build.HARDWARE.toLowerCase(Locale.ROOT) : "";
         return "AFTMM".equals(model) || device.contains("mantis") || hardware.contains("mt8695");
+    }
+
+    public static boolean isLegacyFireTvOrApi25() {
+        return isFireTvStick4K1stGen() || Build.VERSION.SDK_INT <= 25;
+    }
+
+    public static String redactUrlForLog(String url) {
+        if (url == null || url.trim().isEmpty()) return "<empty>";
+        try {
+            Uri uri = Uri.parse(url.trim());
+            String scheme = uri.getScheme() != null ? uri.getScheme() : "";
+            String host = uri.getHost() != null ? uri.getHost() : "";
+            String path = uri.getLastPathSegment();
+            String ext = "";
+            if (path != null) {
+                int dot = path.lastIndexOf('.');
+                if (dot >= 0 && dot < path.length() - 1) {
+                    ext = path.substring(dot).toLowerCase(Locale.ROOT);
+                    if (ext.length() > 8) ext = "";
+                }
+            }
+            if (host.isEmpty()) {
+                return scheme.isEmpty() ? "<redacted>" : (scheme + "://<redacted>" + ext);
+            }
+            return (scheme.isEmpty() ? "" : scheme + "://") + host + "/..." + ext;
+        } catch (Exception ignored) {
+            return "<redacted>";
+        }
     }
 
     private static final int MAX_REMEMBERED_STREAM_STAGES = 64;
@@ -545,4 +584,335 @@ public final class AchourStreamUtils {
                 || errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
                 || errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE;
     }
+
+    public static final class VideoCodecInspection {
+        public final boolean hardwareAccelerated;
+        public final boolean softwareOnly;
+        public final boolean profileSupported;
+        public final boolean sizeAndRateSupported;
+        public final boolean colorFormatSupported;
+        public final boolean compatible;
+        public final String reason;
+        public final String summary;
+
+        public VideoCodecInspection(
+                boolean hardwareAccelerated,
+                boolean softwareOnly,
+                boolean profileSupported,
+                boolean sizeAndRateSupported,
+                boolean colorFormatSupported,
+                boolean compatible,
+                String reason,
+                String summary
+        ) {
+            this.hardwareAccelerated = hardwareAccelerated;
+            this.softwareOnly = softwareOnly;
+            this.profileSupported = profileSupported;
+            this.sizeAndRateSupported = sizeAndRateSupported;
+            this.colorFormatSupported = colorFormatSupported;
+            this.compatible = compatible;
+            this.reason = reason;
+            this.summary = summary;
+        }
+    }
+
+    public static boolean isTenBitVideoFormat(Format format) {
+        if (format == null) return false;
+        ColorInfo ci = format.colorInfo;
+        if (ci != null && (ci.lumaBitdepth > 8 || ci.chromaBitdepth > 8)) {
+            return true;
+        }
+        Pair<Integer, Integer> pl = MediaCodecUtil.getCodecProfileAndLevel(format);
+        if (pl != null && pl.first != null) {
+            int p = pl.first;
+            if (MimeTypes.VIDEO_H265.equalsIgnoreCase(format.sampleMimeType)) {
+                if (p == CodecProfileLevel.HEVCProfileMain10
+                        || p == CodecProfileLevel.HEVCProfileMain10HDR10
+                        || p == HEVC_PROFILE_MAIN10_HDR10_PLUS) {
+                    return true;
+                }
+            } else if (MimeTypes.VIDEO_H264.equalsIgnoreCase(format.sampleMimeType)) {
+                if (p == CodecProfileLevel.AVCProfileHigh10
+                        || p == CodecProfileLevel.AVCProfileHigh422
+                        || p == CodecProfileLevel.AVCProfileHigh444) {
+                    return true;
+                }
+            }
+        }
+        if (format.codecs != null) {
+            String c = format.codecs.toLowerCase(Locale.ROOT);
+            return c.startsWith("hev1.2.") || c.startsWith("hvc1.2.") || c.startsWith("avc1.6e");
+        }
+        return false;
+    }
+
+    public static String formatVideoDetails(Format format) {
+        if (format == null) return "null";
+        String mime = format.sampleMimeType != null ? format.sampleMimeType : "?";
+        String codecs = (format.codecs != null && !format.codecs.isEmpty()) ? format.codecs : "-";
+        Pair<Integer, Integer> pl = MediaCodecUtil.getCodecProfileAndLevel(format);
+        String profileStr = pl != null && pl.first != null ? ("0x" + Integer.toHexString(pl.first)) : "-";
+        String levelStr = pl != null && pl.second != null ? ("0x" + Integer.toHexString(pl.second)) : "-";
+        int bitDepth = isTenBitVideoFormat(format) ? 10 : 8;
+        ColorInfo ci = format.colorInfo;
+        String colorStr = ci != null
+                ? ("cs=" + ci.colorSpace + ",cr=" + ci.colorRange + ",ct=" + ci.colorTransfer
+                + ",luma=" + ci.lumaBitdepth + ",chroma=" + ci.chromaBitdepth
+                + ",hdr=" + (ci.hdrStaticInfo != null && ci.hdrStaticInfo.length > 0))
+                : "none";
+        return "mime=" + mime
+                + " codecs=" + codecs
+                + " profile=" + profileStr
+                + " level=" + levelStr
+                + " bitDepth=" + bitDepth
+                + " res=" + format.width + "x" + format.height
+                + " fps=" + format.frameRate
+                + " bitrate=" + format.bitrate
+                + " color=(" + colorStr + ")";
+    }
+
+    public static boolean hasSoftwareVideoDecoder(String mimeType) {
+        if (mimeType == null || mimeType.isEmpty()) return false;
+        try {
+            List<MediaCodecInfo> sw = MediaCodecSelector.PREFER_SOFTWARE.getDecoderInfos(mimeType, false, false);
+            if (sw != null) {
+                for (MediaCodecInfo info : sw) {
+                    if (info != null && info.softwareOnly) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static android.media.MediaCodecInfo findSystemCodecInfo(String codecName) {
+        if (codecName == null || codecName.isEmpty()) return null;
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.ALL_CODECS);
+            android.media.MediaCodecInfo[] infos = list.getCodecInfos();
+            if (infos != null) {
+                for (android.media.MediaCodecInfo info : infos) {
+                    if (info != null && !info.isEncoder() && codecName.equalsIgnoreCase(info.getName())) {
+                        return info;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static boolean isDecoderHardwareAcceleratedApi25Safe(
+            MediaCodecInfo media3Info,
+            android.media.MediaCodecInfo sysInfo,
+            CodecCapabilities caps
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sysInfo != null) {
+            return sysInfo.isHardwareAccelerated();
+        }
+        if (media3Info != null && media3Info.hardwareAccelerated) {
+            return true;
+        }
+        if (caps != null && caps.colorFormats != null) {
+            boolean hasSurface = false;
+            boolean hasVendorColor = false;
+            for (int cf : caps.colorFormats) {
+                if (cf == CodecCapabilities.COLOR_FormatSurface) {
+                    hasSurface = true;
+                } else if (cf >= 0x7F000000 && cf != CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                    hasVendorColor = true;
+                }
+            }
+            String lowerName = media3Info != null && media3Info.name != null
+                    ? media3Info.name.toLowerCase(Locale.ROOT)
+                    : "";
+            if ((hasSurface || hasVendorColor)
+                    && !lowerName.startsWith("omx.google.")
+                    && !lowerName.startsWith("c2.android.")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isDecoderSoftwareOnlyApi25Safe(
+            MediaCodecInfo media3Info,
+            android.media.MediaCodecInfo sysInfo,
+            boolean hwAccelerated
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && sysInfo != null) {
+            return sysInfo.isSoftwareOnly();
+        }
+        if (media3Info != null && media3Info.softwareOnly) {
+            return true;
+        }
+        if (!hwAccelerated && media3Info != null && media3Info.name != null) {
+            String lower = media3Info.name.toLowerCase(Locale.ROOT);
+            return lower.startsWith("omx.google.") || lower.startsWith("c2.android.") || lower.contains(".sw.");
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    public static VideoCodecInspection inspectVideoDecoder(MediaCodecInfo media3Info, Format format) {
+        if (media3Info == null) {
+            return new VideoCodecInspection(false, false, false, false, false, false, "null_codec", "null");
+        }
+        String mimeType = format != null && format.sampleMimeType != null
+                ? format.sampleMimeType
+                : media3Info.mimeType;
+
+        android.media.MediaCodecInfo sysInfo = findSystemCodecInfo(media3Info.name);
+        CodecCapabilities caps = media3Info.capabilities;
+        if (caps == null && sysInfo != null && mimeType != null) {
+            try {
+                caps = sysInfo.getCapabilitiesForType(mimeType);
+            } catch (Exception ignored) {
+            }
+        }
+
+        boolean hw = isDecoderHardwareAcceleratedApi25Safe(media3Info, sysInfo, caps);
+        boolean sw = isDecoderSoftwareOnlyApi25Safe(media3Info, sysInfo, hw);
+
+        boolean profileSupported = true;
+        boolean sizeAndRateSupported = true;
+        boolean colorFormatSupported = true;
+        StringBuilder reasons = new StringBuilder();
+        StringBuilder colorFmtHex = new StringBuilder();
+        String maxResSummary = "?";
+
+        if (caps != null) {
+            if (caps.colorFormats != null && caps.colorFormats.length > 0) {
+                boolean foundSupportedColor = false;
+                int limit = Math.min(caps.colorFormats.length, 6);
+                for (int i = 0; i < caps.colorFormats.length; i++) {
+                    int cf = caps.colorFormats[i];
+                    if (i < limit) {
+                        if (i > 0) colorFmtHex.append(",");
+                        colorFmtHex.append("0x").append(Integer.toHexString(cf));
+                    }
+                    if (cf == CodecCapabilities.COLOR_FormatSurface
+                            || cf == CodecCapabilities.COLOR_FormatYUV420Flexible
+                            || cf == CodecCapabilities.COLOR_FormatYUV420Planar
+                            || cf == CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+                            || cf >= 0x7F000000) {
+                        foundSupportedColor = true;
+                    }
+                }
+                colorFormatSupported = foundSupportedColor;
+                if (!colorFormatSupported) {
+                    reasons.append("no_yuv_or_surface_color;");
+                }
+            }
+
+            VideoCapabilities vc = caps.getVideoCapabilities();
+            if (vc != null) {
+                maxResSummary = vc.getSupportedWidths().getUpper() + "x" + vc.getSupportedHeights().getUpper();
+                if (format != null && format.width > 0 && format.height > 0) {
+                    if (format.frameRate > 0f && format.frameRate <= 240f) {
+                        sizeAndRateSupported = vc.areSizeAndRateSupported(format.width, format.height, format.frameRate);
+                    } else {
+                        sizeAndRateSupported = vc.isSizeSupported(format.width, format.height);
+                    }
+                    if (!sizeAndRateSupported) {
+                        reasons.append("size_rate_unsupported(").append(format.width).append("x").append(format.height)
+                                .append("@").append(format.frameRate).append(",max=").append(maxResSummary).append(");");
+                    }
+                }
+            }
+
+            if (format != null && caps.profileLevels != null && caps.profileLevels.length > 0) {
+                Pair<Integer, Integer> targetPl = MediaCodecUtil.getCodecProfileAndLevel(format);
+                boolean needsTenBit = isTenBitVideoFormat(format);
+                boolean isHevc = MimeTypes.VIDEO_H265.equalsIgnoreCase(mimeType);
+                boolean isAvc = MimeTypes.VIDEO_H264.equalsIgnoreCase(mimeType);
+
+                if (needsTenBit && (isHevc || isAvc)) {
+                    boolean supportsTenBit = false;
+                    for (CodecProfileLevel pl : caps.profileLevels) {
+                        if (isHevc && (pl.profile == CodecProfileLevel.HEVCProfileMain10
+                                || pl.profile == CodecProfileLevel.HEVCProfileMain10HDR10
+                                || pl.profile == HEVC_PROFILE_MAIN10_HDR10_PLUS)) {
+                            supportsTenBit = true;
+                            break;
+                        } else if (isAvc && pl.profile == CodecProfileLevel.AVCProfileHigh10) {
+                            supportsTenBit = true;
+                            break;
+                        }
+                    }
+                    if (!supportsTenBit) {
+                        profileSupported = false;
+                        reasons.append("10bit_profile_unsupported;");
+                    }
+                }
+
+                if (profileSupported && targetPl != null && targetPl.first != null) {
+                    int reqProfile = targetPl.first;
+                    int reqLevel = targetPl.second != null ? targetPl.second : 0;
+                    boolean matchedProfile = false;
+                    boolean matchedLevel = false;
+                    for (CodecProfileLevel pl : caps.profileLevels) {
+                        if (pl.profile == reqProfile) {
+                            matchedProfile = true;
+                            if (reqLevel <= 0 || pl.level >= reqLevel) {
+                                matchedLevel = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matchedProfile) {
+                        profileSupported = false;
+                        reasons.append("profile_unsupported(0x").append(Integer.toHexString(reqProfile)).append(");");
+                    } else if (!matchedLevel) {
+                        profileSupported = false;
+                        reasons.append("level_unsupported(0x").append(Integer.toHexString(reqLevel)).append(");");
+                    }
+                }
+            } else if (format != null && isTenBitVideoFormat(format) && sw) {
+                // Google SW decoders on API 25 without declared 10-bit profileLevels only handle 8-bit
+                profileSupported = false;
+                reasons.append("sw_no_10bit_profile;");
+            }
+        }
+
+        boolean compatible = profileSupported && sizeAndRateSupported && colorFormatSupported;
+        String reasonStr = reasons.length() == 0 ? "ok" : reasons.toString();
+        String summary = "name=" + media3Info.name
+                + " hw=" + hw
+                + " sw=" + sw
+                + " max=" + maxResSummary
+                + " colors=[" + colorFmtHex + "]"
+                + " compat=" + compatible
+                + " reason=" + reasonStr;
+        return new VideoCodecInspection(
+                hw,
+                sw,
+                profileSupported,
+                sizeAndRateSupported,
+                colorFormatSupported,
+                compatible,
+                reasonStr,
+                summary
+        );
+    }
+
+    public static boolean isCompatibleAudioMediaCodec(MediaCodecInfo media3Info, String mimeType, boolean legacyFireOs6OrOlder) {
+        if (media3Info == null || media3Info.name == null) return false;
+        String lower = media3Info.name.toLowerCase(Locale.ROOT);
+        if (legacyFireOs6OrOlder && lower.startsWith("omx.mtk.audio")) {
+            return false;
+        }
+        android.media.MediaCodecInfo sysInfo = findSystemCodecInfo(media3Info.name);
+        CodecCapabilities caps = media3Info.capabilities;
+        if (caps == null && sysInfo != null && mimeType != null) {
+            try {
+                caps = sysInfo.getCapabilitiesForType(mimeType);
+            } catch (Exception ignored) {
+            }
+        }
+        return caps != null || media3Info.softwareOnly || lower.startsWith("omx.google.");
+    }
 }
+
