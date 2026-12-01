@@ -169,7 +169,7 @@ public class AchourRenderersFactory extends NextRenderersFactory {
                         Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
                                 + " deviceDecoders=" + (deviceDecoders != null ? deviceDecoders.size() : 0)
                                 + " compatibleMediaCodec=" + compatibleDecoders.size()
-                                + " -> NextLib FFmpeg(" + FfmpegLibrary.getCodecName(mimeType) + ") -> PCM AudioSink");
+                                + " -> NextLib FFmpeg(" + mimeType + ") -> PCM AudioSink");
                         return Collections.emptyList();
                     }
 
