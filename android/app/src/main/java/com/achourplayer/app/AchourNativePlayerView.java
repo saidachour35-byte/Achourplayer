@@ -1295,12 +1295,11 @@ public class AchourNativePlayerView extends FrameLayout {
         recordDiag("NEXTLIB_INIT", "ffmpegAvailable=" + nextLibAvailable + " forLive=" + forLive, true);
 
         DefaultRenderersFactory renderersFactory =
-                new NextRenderersFactory(context)
-                        .setEnableDecoderFallback(true)
-                        .setExtensionRendererMode(
-                                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-                        )
-                        .setAllowedVideoJoiningTimeMs(forLive ? 2000L : 5000L);
+        new AchourRenderersFactory(
+                context,
+                videoFallbackStage,
+                audioFallbackStage
+        ).setAllowedVideoJoiningTimeMs(forLive ? 2000L : 5000L);
 
         audioAttributes = new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
