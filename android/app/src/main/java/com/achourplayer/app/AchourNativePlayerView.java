@@ -1485,7 +1485,7 @@ public class AchourNativePlayerView extends FrameLayout {
         persistentHlsFactory =
                 new HlsMediaSource.Factory(persistentHttpFactory)
                         .setExtractorFactory(hlsExtractorFactory)
-                        .setAllowChunklessPreparation(true)
+                        .setAllowChunklessPreparation(false)
                         .setTimestampAdjusterInitializationTimeoutMs(8000L);
 
         DefaultExtractorsFactory liveExtractorsFactory =
@@ -1506,7 +1506,7 @@ public class AchourNativePlayerView extends FrameLayout {
         liveHlsFactory =
                 new HlsMediaSource.Factory(persistentHttpFactory)
                         .setExtractorFactory(hlsExtractorFactory)
-                        .setAllowChunklessPreparation(true)
+                        .setAllowChunklessPreparation(false)
                         .setTimestampAdjusterInitializationTimeoutMs(2500L)
                         .setLoadErrorHandlingPolicy(liveErrorPolicy);
 
@@ -1534,7 +1534,7 @@ public class AchourNativePlayerView extends FrameLayout {
         liveCompatHlsFactory =
                 new HlsMediaSource.Factory(persistentHttpFactory)
                         .setExtractorFactory(compatHlsExtractorFactory)
-                        .setAllowChunklessPreparation(true)
+                        .setAllowChunklessPreparation(false)
                         .setTimestampAdjusterInitializationTimeoutMs(2500L)
                         .setLoadErrorHandlingPolicy(liveErrorPolicy);
 
@@ -1875,8 +1875,9 @@ public class AchourNativePlayerView extends FrameLayout {
                     @Nullable DecoderReuseEvaluation decoderReuseEvaluation
             ) {
                 if (format == null) return;
-                if (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(format.sampleMimeType)
-                        || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(format.sampleMimeType)) {
+                String audioMime = format.sampleMimeType != null ? format.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                String audioCodecs = format.codecs != null ? format.codecs.toLowerCase(Locale.ROOT) : "";
+                if (audioMime.contains("mpeg-l2") || audioMime.contains("mpeg-l1") || audioMime.equals("audio/mp2") || audioMime.equals("audio/x-mp2") || audioCodecs.contains("mp2") || audioCodecs.contains("mp1")) {
                     currentChannelUsesMp2Audio = true;
                 }
                 cachedAudioCodec = (format.sampleMimeType != null ? format.sampleMimeType : "")
@@ -2302,10 +2303,15 @@ public class AchourNativePlayerView extends FrameLayout {
                     for (Tracks.Group g : tracks.getGroups()) {
                         if (g.length <= 0) continue;
                         Format f = g.getTrackFormat(0);
-                        if (f == null || f.sampleMimeType == null) continue;
-                        if (g.getType() == C.TRACK_TYPE_AUDIO
-                                && (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(f.sampleMimeType)
-                                || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(f.sampleMimeType))) {
+                        String trackMime = f.sampleMimeType != null ? f.sampleMimeType.toLowerCase(Locale.ROOT) : "";
+                        String trackCodecs = f.codecs != null ? f.codecs.toLowerCase(Locale.ROOT) : "";
+                        boolean isMp2OrMp1 = trackMime.contains("mpeg-l2")
+                                || trackMime.contains("mpeg-l1")
+                                || trackMime.equals("audio/mp2")
+                                || trackMime.equals("audio/x-mp2")
+                                || trackCodecs.contains("mp2")
+                                || trackCodecs.contains("mp1");
+                        if (g.getType() == C.TRACK_TYPE_AUDIO && isMp2OrMp1) {
                             currentChannelUsesMp2Audio = true;
                         } else if (g.getType() == C.TRACK_TYPE_VIDEO
                                 && (cachedVideoMime == null || cachedVideoMime.isEmpty())) {
@@ -3911,8 +3917,8 @@ public class AchourNativePlayerView extends FrameLayout {
                     boolean isAudioMime = mimeType != null && MimeTypes.isAudio(mimeType);
 
                     // 1. MP2 / MP1 audio only (never video/mpeg2):
-                    //    Enforce strict stage ordering for MP2/MP1 ONLY (do not expand FFmpeg to AAC/AC3/E-AC3),
-                    //    and require verified FfmpegAudioRenderer presence + PCM AudioSink support.
+                    //    NextLib FfmpegAudioRenderer is the definitive decoder for MP2/MP1 broadcast audio.
+                    //    Android MediaCodec decoders for MP2 output silence or fail to decode.
                     if (isAudioMime
                             && !requiresSecureDecoder
                             && (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(mimeType)
@@ -3922,9 +3928,9 @@ public class AchourNativePlayerView extends FrameLayout {
                                 : ffmpegAudioVerifiedForMp1.get())
                                 && audioSinkVerifiedForPcm.get();
 
-                        if (forceFfmpegAudio && verifiedFfmpegMp2OrMp1) {
+                        if (verifiedFfmpegMp2OrMp1) {
                             Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
-                                    + " stage=FFMPEG_PCM -> verified FfmpegAudioRenderer + PCM AudioSink");
+                                    + " -> verified NextLib FfmpegAudioRenderer + PCM AudioSink");
                             return Collections.emptyList();
                         }
 
@@ -3955,11 +3961,6 @@ public class AchourNativePlayerView extends FrameLayout {
                                         + " stage=SW_MEDIACODEC using=" + trueSwMp2.get(0).name);
                                 return trueSwMp2;
                             }
-                            if (verifiedFfmpegMp2OrMp1) {
-                                Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
-                                        + " stage=SW_MEDIACODEC no SW MediaCodec -> verified FfmpegAudioRenderer");
-                                return Collections.emptyList();
-                            }
                         }
 
                         List<MediaCodecInfo> deviceDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
@@ -3978,17 +3979,9 @@ public class AchourNativePlayerView extends FrameLayout {
 
                         if (!compatibleDecoders.isEmpty()) {
                             Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
-                                    + " using MediaCodec=" + compatibleDecoders.get(0).name
+                                    + " fallback MediaCodec=" + compatibleDecoders.get(0).name
                                     + " candidates=" + compatibleDecoders.size());
                             return compatibleDecoders;
-                        }
-
-                        if (verifiedFfmpegMp2OrMp1) {
-                            Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
-                                    + " deviceDecoders=" + (deviceDecoders != null ? deviceDecoders.size() : 0)
-                                    + " compatibleMediaCodec=" + compatibleDecoders.size()
-                                    + " -> verified FfmpegAudioRenderer + PCM AudioSink");
-                            return Collections.emptyList();
                         }
 
                         return deviceDecoders != null ? deviceDecoders : Collections.emptyList();

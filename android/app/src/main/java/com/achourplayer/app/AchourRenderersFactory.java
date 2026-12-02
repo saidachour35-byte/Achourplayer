@@ -136,13 +136,19 @@ public class AchourRenderersFactory extends NextRenderersFactory {
                 boolean isVideoMime = mimeType != null && MimeTypes.isVideo(mimeType);
 
                 // 1. MP2 / MP1 audio (strictly audio mime, never video/mpeg2):
-                //    Inspect device MediaCodec support first; use a compatible non-MTK MediaCodec
-                //    decoder if available, otherwise fall back to NextLib FfmpegAudioRenderer only
-                //    after verifying FFmpeg supports the format and 16-bit PCM AudioSink is active.
+                //    NextLib FfmpegAudioRenderer provides reliable software decoding with 16-bit PCM output.
+                //    Android MediaCodec decoders for MP2 either output silence or fail on live TS streams.
                 if (isAudioMime
                         && !requiresSecureDecoder
                         && (MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(mimeType)
                         || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(mimeType))) {
+                    boolean pcmSinkReady = forcePcmAudioOutput || Build.VERSION.SDK_INT >= 26;
+                    if (ffmpegReady && FfmpegLibrary.supportsFormat(mimeType) && pcmSinkReady) {
+                        Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
+                                + " -> NextLib FFmpeg(" + mimeType + ") -> PCM AudioSink");
+                        return Collections.emptyList();
+                    }
+
                     List<MediaCodecInfo> deviceDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
                             mimeType,
                             requiresSecureDecoder,
@@ -157,20 +163,11 @@ public class AchourRenderersFactory extends NextRenderersFactory {
                         }
                     }
 
-                    if (!forceFfmpegAudio && !compatibleDecoders.isEmpty()) {
+                    if (!compatibleDecoders.isEmpty()) {
                         Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
-                                + " using MediaCodec=" + compatibleDecoders.get(0).name
+                                + " fallback MediaCodec=" + compatibleDecoders.get(0).name
                                 + " candidates=" + compatibleDecoders.size());
                         return compatibleDecoders;
-                    }
-
-                    boolean pcmSinkReady = forcePcmAudioOutput || Build.VERSION.SDK_INT >= 26;
-                    if (ffmpegReady && FfmpegLibrary.supportsFormat(mimeType) && pcmSinkReady) {
-                        Log.d(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType
-                                + " deviceDecoders=" + (deviceDecoders != null ? deviceDecoders.size() : 0)
-                                + " compatibleMediaCodec=" + compatibleDecoders.size()
-                                + " -> NextLib FFmpeg(" + mimeType + ") -> PCM AudioSink");
-                        return Collections.emptyList();
                     }
 
                     Log.w(DIAG_TAG, "[MP2_AUDIO_ROUTE] mime=" + mimeType

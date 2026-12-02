@@ -977,8 +977,11 @@ public final class AchourStreamUtils {
         boolean isMp2OrMp1 = MimeTypes.AUDIO_MPEG_L2.equalsIgnoreCase(mimeType)
                 || MimeTypes.AUDIO_MPEG_L1.equalsIgnoreCase(mimeType);
         if (isMp2OrMp1) {
-            // MP2/MP1 requires explicit CodecCapabilities for audio/mpeg-L2 or audio/mpeg-L1;
-            // generic MP3 codecs without explicit MP2/MP1 caps decode silently or fail.
+            // Generic MP3 decoders (e.g. c2.android.mp3.decoder or OMX.google.mp3.decoder)
+            // cannot decode MP2/MP1 audio (they produce silence or fail to sync).
+            if (lower.contains("mp3")) {
+                return false;
+            }
             return caps != null;
         }
         return caps != null || media3Info.softwareOnly || lower.startsWith("omx.google.");
