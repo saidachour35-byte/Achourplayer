@@ -427,8 +427,8 @@ public class AchourRenderersFactory extends NextRenderersFactory {
             }
 
             List<MediaCodecInfo> ordered = new ArrayList<>(baseInfos.size());
-            if (videoStage == VIDEO_STAGE_HARDWARE_FIRST) {
-                // Keep compatible HW decoders strictly first (never force SW/FFmpeg blindly).
+            if (videoStage == VIDEO_STAGE_HARDWARE_FIRST || (AchourStreamUtils.isLegacyFireTvOrApi25() && !compatibleHw.isEmpty())) {
+                // Keep compatible HW decoders strictly first (never force SW/FFmpeg blindly on Fire TV).
                 ordered.addAll(compatibleHw);
                 ordered.addAll(compatibleOther);
                 ordered.addAll(incompatible);

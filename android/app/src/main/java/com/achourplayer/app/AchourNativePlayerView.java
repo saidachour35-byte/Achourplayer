@@ -726,7 +726,9 @@ public class AchourNativePlayerView extends FrameLayout {
                             fpsWindowStartMs = now;
                             fpsWindowStartFrames = totalRenderedVideoFrames;
                             if (framesInWindow < 10 && bufferedAheadMs >= 250L) {
-                                lowFpsSlowMotion = true;
+                                if (!AchourStreamUtils.isLegacyFireTvOrApi25() || videoFallbackStage > AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST) {
+                                    lowFpsSlowMotion = true;
+                                }
                             }
                         }
                     }
@@ -800,6 +802,11 @@ public class AchourNativePlayerView extends FrameLayout {
                 : (FfmpegLibrary.isAvailable() && FfmpegLibrary.supportsFormat(videoMime));
 
         if (currentStage == AchourRenderersFactory.VIDEO_STAGE_HARDWARE_FIRST) {
+            // For H.264 on Fire TV, hardware decoder (OMX.MTK.VIDEO.DECODER.AVC) is strictly required.
+            // Downgrading 1080p/1080i to CPU software MediaCodec results in severe CPU saturation (8-12 fps slow motion).
+            if (AchourStreamUtils.isLegacyFireTvOrApi25() && !isHevc) {
+                return currentStage;
+            }
             if (hasSwVideo) {
                 return AchourRenderersFactory.VIDEO_STAGE_SOFTWARE_MEDIACODEC;
             }
@@ -4330,8 +4337,13 @@ public class AchourNativePlayerView extends FrameLayout {
                 return Collections.emptyList();
             }
             List<MediaCodecInfo> ordered = new ArrayList<>(baseInfos.size());
-            ordered.addAll(compatibleSw);
-            ordered.addAll(compatibleHw);
+            if (AchourStreamUtils.isLegacyFireTvOrApi25() && !compatibleHw.isEmpty()) {
+                ordered.addAll(compatibleHw);
+                ordered.addAll(compatibleSw);
+            } else {
+                ordered.addAll(compatibleSw);
+                ordered.addAll(compatibleHw);
+            }
             ordered.addAll(incompatible);
             return ordered;
         }

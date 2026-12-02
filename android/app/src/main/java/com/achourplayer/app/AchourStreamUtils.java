@@ -116,7 +116,7 @@ public final class AchourStreamUtils {
             };
 
     public static int getRememberedVideoStage(String url) {
-        if (url == null) return 0;
+        if (url == null || isLegacyFireTvOrApi25()) return 0;
         String key = url.trim();
         if (key.isEmpty()) return 0;
         synchronized (rememberedVideoStageByUrl) {
