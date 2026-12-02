@@ -330,7 +330,8 @@ public class AchourNativePlayerView extends FrameLayout {
                 startupRecoveryCount++;
                 forcedStreamKind = probedKind;
                 String targetUrl = (probedUrl != null
-                        && (probedUrl.startsWith("http://") || probedUrl.startsWith("https://")))
+                        && (probedUrl.startsWith("http://") || probedUrl.startsWith("https://"))
+                        && !AchourStreamUtils.isMediaSegmentUrl(probedUrl))
                         ? probedUrl
                         : currentUrl;
                 setMediaInternal(targetUrl, currentOptionsJson, true);
@@ -346,7 +347,6 @@ public class AchourNativePlayerView extends FrameLayout {
                     if (altUrl != null) {
                         triedFallbackFormat = true;
                         forcedStreamKind = AchourStreamUtils.KIND_AUTO;
-                        rememberAlternateUrl(currentUrl, altUrl);
                         recordDiag("STARTUP_ALT_FORMAT_FAST", "altTarget=" + AchourStreamUtils.redactUrlForLog(altUrl), true);
                         setMediaInternal(altUrl, currentOptionsJson, true);
                         return;
@@ -462,6 +462,10 @@ public class AchourNativePlayerView extends FrameLayout {
             if (currentVolume <= 0f || currentUrl == null || currentUrl.isEmpty()) {
                 return;
             }
+            // Silent audio watchdog is strictly confined to MP2/MP1 audio where hardware OMX may fail silently
+            if (!currentChannelUsesMp2Audio) {
+                return;
+            }
             if (audioFallbackStage >= AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC) {
                 return;
             }
@@ -496,26 +500,33 @@ public class AchourNativePlayerView extends FrameLayout {
                         codecsDesc.append(fmt.sampleMimeType != null ? fmt.sampleMimeType : "?");
                     }
                 }
+                if (!anySelected || !anySupported) {
+                    if (!secondarySilentAudioCheckScheduled) {
+                        secondarySilentAudioCheckScheduled = true;
+                        silentAudioCheckPending = true;
+                        mainHandler.postDelayed(this, 1500L);
+                    } else {
+                        triggerAudioFallbackRecovery(
+                                "UNSUPPORTED_MP2_AUDIO_TRACK(groups=" + audioGroups.size()
+                                        + ",selected=" + anySelected
+                                        + ",supported=" + anySupported
+                                        + ",mimes=" + codecsDesc + ")"
+                        );
+                    }
+                    return;
+                }
                 Format activeAudioFormat = null;
                 try {
                     activeAudioFormat = player.getAudioFormat();
                 } catch (Exception ignored) {
                 }
-                boolean selectedButNoActiveFormat = anySelected && activeAudioFormat == null;
-                boolean noDecoderForActiveCodec = anySelected
-                        && cachedAudioCodec != null
-                        && !cachedAudioCodec.isEmpty()
-                        && (cachedAudioDecoderName == null || cachedAudioDecoderName.isEmpty());
-                if (!anySelected || !anySupported || selectedButNoActiveFormat || noDecoderForActiveCodec) {
-                    triggerAudioFallbackRecovery(
-                            "SILENT_OR_UNSUPPORTED_AUDIO_TRACK(groups=" + audioGroups.size()
-                                    + ",selected=" + anySelected
-                                    + ",supported=" + anySupported
-                                    + ",activeFmt=" + (activeAudioFormat != null)
-                                    + ",codec=" + cachedAudioCodec
-                                    + ",aDec=" + cachedAudioDecoderName
-                                    + ",mimes=" + codecsDesc + ")"
-                    );
+                if (activeAudioFormat == null) {
+                    // Still decoding first audio chunk, schedule secondary check before escalating
+                    if (!secondarySilentAudioCheckScheduled) {
+                        secondarySilentAudioCheckScheduled = true;
+                        silentAudioCheckPending = true;
+                        mainHandler.postDelayed(this, 1500L);
+                    }
                     return;
                 }
                 if (anySelected
@@ -542,6 +553,10 @@ public class AchourNativePlayerView extends FrameLayout {
         if (isMultiSlot || player == null || audioRecoveryScheduled) {
             return;
         }
+        // Confine audio watchdog to MP2/MP1 audio only; AAC and AC3 work natively without watchdog
+        if (!currentChannelUsesMp2Audio) {
+            return;
+        }
         if (currentVolume <= 0f || audioFallbackStage >= AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC) {
             return;
         }
@@ -554,7 +569,7 @@ public class AchourNativePlayerView extends FrameLayout {
         mainHandler.removeCallbacks(silentAudioCheckRunnable);
         silentAudioCheckGeneration = playbackGeneration;
         silentAudioCheckPending = true;
-        mainHandler.postDelayed(silentAudioCheckRunnable, 450L);
+        mainHandler.postDelayed(silentAudioCheckRunnable, 2500L);
     }
 
     private int getNextAudioFallbackStage(int currentStage) {
@@ -562,10 +577,10 @@ public class AchourNativePlayerView extends FrameLayout {
             return currentStage;
         }
         if (currentStage == AchourRenderersFactory.AUDIO_STAGE_AUTO) {
-            boolean ffmpegReadyForCurrentAudio = currentChannelUsesMp2Audio
-                    ? ((builtFfmpegAudioVerifiedForMp2 || builtFfmpegAudioVerifiedForMp1) && builtAudioSinkPcmVerified)
-                    : (FfmpegLibrary.isAvailable() && builtAudioSinkPcmVerified);
-            if (ffmpegReadyForCurrentAudio) {
+            // Strictly confine FFmpeg escalation to verified MP2/MP1 audio; never escalate AAC or AC3 to FFmpeg
+            if (currentChannelUsesMp2Audio
+                    && (builtFfmpegAudioVerifiedForMp2 || builtFfmpegAudioVerifiedForMp1)
+                    && builtAudioSinkPcmVerified) {
                 return AchourRenderersFactory.AUDIO_STAGE_FFMPEG_PCM;
             }
             return AchourRenderersFactory.AUDIO_STAGE_SOFTWARE_MEDIACODEC;
@@ -1372,15 +1387,13 @@ public class AchourNativePlayerView extends FrameLayout {
 
         playerView.setUseController(false);
         applyResizeMode();
+        playerView.setShutterBackgroundColor(Color.TRANSPARENT);
         if (isMultiSlot) {
-            playerView.setShutterBackgroundColor(Color.TRANSPARENT);
             setBackgroundColor(Color.TRANSPARENT);
             playerView.setBackgroundColor(Color.TRANSPARENT);
             if (contentFrame != null) {
                 contentFrame.setBackgroundColor(Color.TRANSPARENT);
             }
-        } else {
-            playerView.setShutterBackgroundColor(Color.BLACK);
         }
         playerView.setFocusable(false);
         playerView.setFocusableInTouchMode(false);
@@ -2145,6 +2158,7 @@ public class AchourNativePlayerView extends FrameLayout {
                     String probedUrl = streamProbeTracker.lastFinalUrl;
                     if (probedUrl != null
                             && (probedUrl.startsWith("http://") || probedUrl.startsWith("https://"))
+                            && !AchourStreamUtils.isMediaSegmentUrl(probedUrl)
                             && !probedUrl.equals(currentUrl)) {
                         targetUrl = probedUrl;
                     }
@@ -2210,7 +2224,6 @@ public class AchourNativePlayerView extends FrameLayout {
                     if (altUrl != null) {
                         triedFallbackFormat = true;
                         forcedStreamKind = AchourStreamUtils.KIND_AUTO;
-                        rememberAlternateUrl(currentUrl, altUrl);
                         setMediaInternal(altUrl, currentOptionsJson, true);
                         return;
                     }
@@ -2236,6 +2249,11 @@ public class AchourNativePlayerView extends FrameLayout {
                     hasReachedReadyForCurrentMedia = true;
                     if (readyEpochMs == 0L) {
                         readyEpochMs = System.currentTimeMillis();
+                    }
+                    if (originalRequestedUrl != null && !originalRequestedUrl.isEmpty()
+                            && currentUrl != null && !currentUrl.isEmpty()
+                            && !originalRequestedUrl.equals(currentUrl)) {
+                        rememberAlternateUrl(originalRequestedUrl, currentUrl);
                     }
                     mainHandler.removeCallbacks(liveStartupWatchdog);
                     cachedIsEnded = false;
@@ -2839,12 +2857,10 @@ public class AchourNativePlayerView extends FrameLayout {
         }
 
         if (!isMultiSlot) {
-            boolean isPhoneDevice = !AchourStreamUtils.isLegacyFireTvOrApi25();
             boolean shouldStopBeforeSwitch = isFallbackAttempt
                     || !isLiveStream
                     || hadPreviousError
-                    || (AchourStreamUtils.isLegacyFireTvOrApi25() && hadPreviousMedia)
-                    || (isPhoneDevice && hadPreviousMedia);
+                    || (AchourStreamUtils.isLegacyFireTvOrApi25() && hadPreviousMedia);
             if (shouldStopBeforeSwitch) {
                 try {
                     if (player.getPlaybackState() != Player.STATE_IDLE) {
@@ -2856,7 +2872,7 @@ public class AchourNativePlayerView extends FrameLayout {
                 }
             }
             cancelStaleHttpCallsBefore(playbackGeneration);
-            if (isFallbackAttempt || (hadPreviousMedia && !previousWasReady) || (isPhoneDevice && hadPreviousMedia)) {
+            if (isFallbackAttempt || (hadPreviousMedia && !previousWasReady)) {
                 // Previous attempt may still hold a half-open IPTV connection; evict idle sockets cleanly
                 evictSinglePlayerIdleConnections();
             }

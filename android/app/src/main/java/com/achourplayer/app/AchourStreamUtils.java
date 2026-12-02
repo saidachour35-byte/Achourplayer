@@ -279,8 +279,55 @@ public final class AchourStreamUtils {
         return KIND_AMBIGUOUS;
     }
 
+    public static boolean isMediaSegmentUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath();
+            if (path == null) return false;
+            String lower = path.toLowerCase(Locale.ROOT);
+            return lower.endsWith(".ts")
+                    || lower.endsWith(".m4s")
+                    || lower.endsWith(".mp4")
+                    || lower.endsWith(".m4a")
+                    || lower.endsWith(".aac")
+                    || lower.endsWith(".key")
+                    || lower.endsWith(".vtt")
+                    || lower.endsWith(".webvtt")
+                    || lower.endsWith(".sub");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isLikelyXtreamUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath();
+            if (path == null) return false;
+            String lower = path.toLowerCase(Locale.ROOT);
+            if (lower.contains("/live/") || lower.contains("/movie/") || lower.contains("/series/")) {
+                String[] segments = path.split("/");
+                if (segments.length >= 4) {
+                    return true;
+                }
+            }
+            String query = uri.getQuery();
+            if (query != null) {
+                String lowerQuery = query.toLowerCase(Locale.ROOT);
+                if (lowerQuery.contains("username=") && lowerQuery.contains("password=")) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     public static String buildAlternateStreamUrl(String url) {
         if (url == null || url.trim().isEmpty()) return null;
+        if (!isLikelyXtreamUrl(url)) return null;
         try {
             Uri uri = Uri.parse(url);
             String path = uri.getPath();
@@ -332,16 +379,22 @@ public final class AchourStreamUtils {
                 int code = response.code();
 
                 lastHttpStatus = code;
-                lastFinalUrl = finalUrl;
-                lastContentType = contentType != null ? contentType : "";
+
+                boolean isSegment = isMediaSegmentUrl(finalUrl);
+                if (!isSegment || lastFinalUrl.isEmpty()) {
+                    lastFinalUrl = finalUrl;
+                    lastContentType = contentType != null ? contentType : "";
+                }
+
+                if (KIND_HLS.equals(lastDetectedKind) || KIND_DASH.equals(lastDetectedKind) || KIND_SS.equals(lastDetectedKind)) {
+                    return response;
+                }
 
                 String prefix = "";
                 String lowerFinal = finalUrl.toLowerCase(Locale.ROOT);
-                String lowerCt = lastContentType.toLowerCase(Locale.ROOT);
-                boolean alreadyKnownBinaryMedia = lowerFinal.endsWith(".m4s")
-                        || lowerFinal.endsWith(".mp4")
+                String lowerCt = (contentType != null ? contentType : "").toLowerCase(Locale.ROOT);
+                boolean alreadyKnownBinaryMedia = isSegment
                         || lowerFinal.endsWith(".mkv")
-                        || lowerFinal.endsWith(".aac")
                         || lowerCt.contains("video/mp4")
                         || lowerCt.contains("video/x-matroska")
                         || lowerCt.contains("audio/");
@@ -370,9 +423,13 @@ public final class AchourStreamUtils {
                 }
 
                 if (KIND_AMBIGUOUS.equals(lastDetectedKind)) {
-                    String detected = detectStreamTypeFromHttp(finalUrl, lastContentType, prefix);
+                    String detected = detectStreamTypeFromHttp(finalUrl, contentType != null ? contentType : "", prefix);
                     if (!KIND_AMBIGUOUS.equals(detected)) {
-                        lastDetectedKind = detected;
+                        if (isSegment && KIND_PROGRESSIVE.equals(detected) && (lowerFinal.contains(".m3u8") || lastFinalUrl.contains(".m3u8"))) {
+                            // TS segment within HLS playlist; keep KIND_HLS
+                        } else {
+                            lastDetectedKind = detected;
+                        }
                     }
                 }
             } catch (Exception e) {
