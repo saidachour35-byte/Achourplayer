@@ -1463,9 +1463,12 @@ public class AchourNativePlayerView extends FrameLayout {
                 .setUserAgent("VLC/3.0.18 LibVLC/3.0.18")
                 .setTransferListener(sharedBandwidthMeter);
 
-        // Use standard Media3 TS flags (0) so H264Reader waits for a real IDR keyframe + SPS/PPS
-        // instead of feeding broken mid-GOP non-IDR slices to OMX.MTK.VIDEO.DECODER (API 25).
-        int tsPayloadFlags = 0;
+        // Enable FLAG_DETECT_ACCESS_UNITS so H264Reader / H265Reader parses NAL unit 9 (AUD)
+        // and cleanly separates PAFF/MBAFF field pictures and slice boundaries.
+        // On non-legacy devices (phones/tablets/Android TV), also enable FLAG_ALLOW_NON_IDR_KEYFRAMES
+        // so Open-GOP broadcast streams (e.g., LBC International) decode without missing reference noise.
+        int tsPayloadFlags = DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                | (AchourStreamUtils.isLegacyFireTvOrApi25() ? 0 : DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES);
 
         DefaultExtractorsFactory extractorsFactory =
                 new DefaultExtractorsFactory()
@@ -2313,6 +2316,10 @@ public class AchourNativePlayerView extends FrameLayout {
                                 || trackCodecs.contains("mp1");
                         if (g.getType() == C.TRACK_TYPE_AUDIO && isMp2OrMp1) {
                             currentChannelUsesMp2Audio = true;
+                            if (!compatTsMode) {
+                                compatTsMode = true;
+                                rememberCompatTsForCurrentChannel();
+                            }
                         } else if (g.getType() == C.TRACK_TYPE_VIDEO
                                 && (cachedVideoMime == null || cachedVideoMime.isEmpty())) {
                             cachedVideoMime = f.sampleMimeType;
