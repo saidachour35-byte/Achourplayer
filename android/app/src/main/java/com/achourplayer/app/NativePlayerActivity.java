@@ -357,8 +357,9 @@ public class NativePlayerActivity extends AppCompatActivity {
         httpFactory.setUserAgent(normalizedHeaders.userAgent);
         httpFactory.setDefaultRequestProperties(normalizedHeaders.propertiesWithoutUserAgent);
 
-        int tsPayloadFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS;
+        int tsPayloadFlags = AchourStreamUtils.isLegacyFireTvOrApi25()
+                ? 0
+                : DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES;
 
         DefaultExtractorsFactory extractorsFactory =
                 new DefaultExtractorsFactory()

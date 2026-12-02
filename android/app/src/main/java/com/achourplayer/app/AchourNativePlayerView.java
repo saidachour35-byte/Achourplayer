@@ -1463,12 +1463,13 @@ public class AchourNativePlayerView extends FrameLayout {
                 .setUserAgent("VLC/3.0.18 LibVLC/3.0.18")
                 .setTransferListener(sharedBandwidthMeter);
 
-        // Enable FLAG_DETECT_ACCESS_UNITS so H264Reader / H265Reader parses NAL unit 9 (AUD)
-        // and cleanly separates PAFF/MBAFF field pictures and slice boundaries.
-        // On non-legacy devices (phones/tablets/Android TV), also enable FLAG_ALLOW_NON_IDR_KEYFRAMES
-        // so Open-GOP broadcast streams (e.g., LBC International) decode without missing reference noise.
-        int tsPayloadFlags = DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-                | (AchourStreamUtils.isLegacyFireTvOrApi25() ? 0 : DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES);
+        // On Fire TV / API <= 25, use 0 flags to avoid MediaTek hardware decoder NAL parsing artifacts.
+        // On standard devices (phones/tablets), use FLAG_ALLOW_NON_IDR_KEYFRAMES for fast Open-GOP zapping.
+        // Do NOT set FLAG_DETECT_ACCESS_UNITS: live IPTV TS streams rarely transmit AUD NAL units,
+        // which starves the decoder of frames for 5-6s and corrupts macroblocks into green/red lines.
+        int tsPayloadFlags = AchourStreamUtils.isLegacyFireTvOrApi25()
+                ? 0
+                : DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES;
 
         DefaultExtractorsFactory extractorsFactory =
                 new DefaultExtractorsFactory()
@@ -1515,9 +1516,9 @@ public class AchourNativePlayerView extends FrameLayout {
 
         // Separate compatibility factories used ONLY when a channel stalls/freezes on standard
         // non-IDR TS handling (e.g., Open-GOP H.264 + MP2 broadcast channels).
-        int compatTsPayloadFlags =
-                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS;
+        int compatTsPayloadFlags = AchourStreamUtils.isLegacyFireTvOrApi25()
+                ? 0
+                : DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES;
 
         DefaultExtractorsFactory liveCompatExtractorsFactory =
                 new DefaultExtractorsFactory()
@@ -2872,8 +2873,7 @@ public class AchourNativePlayerView extends FrameLayout {
         if (!isMultiSlot) {
             boolean shouldStopBeforeSwitch = isFallbackAttempt
                     || !isLiveStream
-                    || hadPreviousError
-                    || (AchourStreamUtils.isLegacyFireTvOrApi25() && hadPreviousMedia);
+                    || hadPreviousError;
             if (shouldStopBeforeSwitch) {
                 try {
                     if (player.getPlaybackState() != Player.STATE_IDLE) {

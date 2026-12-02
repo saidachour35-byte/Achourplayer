@@ -57,8 +57,22 @@ public final class AchourStreamUtils {
         return "AFTMM".equals(model) || device.contains("mantis") || hardware.contains("mt8695");
     }
 
+    public static boolean isAmazonFireTv() {
+        String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER.toLowerCase(Locale.ROOT) : "";
+        String model = Build.MODEL != null ? Build.MODEL.toUpperCase(Locale.ROOT) : "";
+        String device = Build.DEVICE != null ? Build.DEVICE.toLowerCase(Locale.ROOT) : "";
+        String hardware = Build.HARDWARE != null ? Build.HARDWARE.toLowerCase(Locale.ROOT) : "";
+        return manufacturer.contains("amazon")
+                || model.startsWith("AFT")
+                || device.contains("mantis")
+                || device.contains("sheldon")
+                || device.contains("raven")
+                || hardware.contains("mt8695")
+                || hardware.contains("amlogic");
+    }
+
     public static boolean isLegacyFireTvOrApi25() {
-        return isFireTvStick4K1stGen() || Build.VERSION.SDK_INT <= 25;
+        return isAmazonFireTv() || isFireTvStick4K1stGen() || Build.VERSION.SDK_INT <= 25;
     }
 
     public static String redactUrlForLog(String url) {
