@@ -43,6 +43,7 @@ import {
 import { getPlatformUrl, isAndroid, isNativeApp } from '../utils/platform';
 import { createUnifiedHlsConfig, resolveUnifiedStreamUrls, buildUnifiedNativeHeaders } from '../utils/hlsConfig';
 import { formatLanguageLabel } from '../utils/mediaTracks';
+import { formatAppTime } from '../utils/timeFormat';
 import {
   pushBackHandler,
   BackPriority,
@@ -501,11 +502,7 @@ const LiveHeaderClock: React.FC<{ language?: string; timeFormat?: string }> = Re
   return (
     <div className="flex flex-col items-end shrink-0">
       <span className="text-xs sm:text-sm font-normal font-sans tabular-nums achour-glossy-title leading-none">
-        {now.toLocaleTimeString(loc, {
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: timeFormat === '12h'
-        })}
+        {formatAppTime(now, timeFormat, language)}
       </span>
       <span className="text-[10px] font-normal font-sans achour-glossy-info mt-0.5 whitespace-nowrap">
         {now.toLocaleDateString(loc, {
@@ -554,13 +551,7 @@ const LiveMiniEpgCard: React.FC<{
   }
   const fmtTime = (dt: any) => {
     if (!dt) return '';
-    const d = new Date(dt);
-    if (isNaN(d.getTime())) return '';
-    return d.toLocaleTimeString(language === 'ar' ? 'ar-EG' : language, {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: timeFormat === '12h'
-    });
+    return formatAppTime(dt, timeFormat, language);
   };
 
   if (!selectedChannel) {

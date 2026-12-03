@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Calendar, Clock, ChevronLeft, ChevronRight, Tv, Search, Filter } from 'lucide-react';
 import { AppSettings, Channel, EPGProgram, EPGData } from '../types';
 import { useI18n } from '../utils/i18n';
+import { formatAppTime } from '../utils/timeFormat';
 
 interface EPGGridProps {
   isOpen: boolean;
@@ -214,7 +215,7 @@ export default function EPGGrid({ isOpen, onClose, channels, epgData, onSelectCh
                       style={{ left: idx * 30 * PIXELS_PER_MINUTE }}
                     >
                       <span className="text-[10px] font-normal font-sans tabular-nums text-zinc-400">
-                        {time.toLocaleTimeString(settings.language, { hour: '2-digit', minute: '2-digit', hour12: settings.timeFormat === '12h' })}
+                        {formatAppTime(time, settings.timeFormat, settings.language)}
                       </span>
                     </div>
                   ))}
@@ -290,7 +291,7 @@ export default function EPGGrid({ isOpen, onClose, channels, epgData, onSelectCh
                               <div className="flex items-center gap-2 text-[9px] font-normal font-sans tabular-nums text-zinc-400">
                                 <Clock size={10} className="shrink-0" />
                                 <span>
-                                  {prog.start.toLocaleTimeString(settings.language, { hour: '2-digit', minute: '2-digit', hour12: false })} - {prog.stop.toLocaleTimeString(settings.language, { hour: '2-digit', minute: '2-digit', hour12: false })}
+                                  {formatAppTime(prog.start, settings.timeFormat, settings.language)} - {formatAppTime(prog.stop, settings.timeFormat, settings.language)}
                                 </span>
                               </div>
                               {width > 150 && (

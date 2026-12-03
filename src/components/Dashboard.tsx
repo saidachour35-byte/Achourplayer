@@ -27,6 +27,7 @@ import ExtractionProgressModal from './ExtractionProgressModal';
 import DashboardLayouts, { IconKind } from './DashboardLayouts';
 import { isMobileDevice, isTVDevice } from '../utils/platform';
 import { isFireTVDevice } from '../utils/players';
+import { formatAppTime } from '../utils/timeFormat';
 
 interface DashboardProps {
   userId: string;
@@ -50,12 +51,7 @@ const ClockDisplay = React.memo(({ settings, isRtl }: { settings: AppSettings, i
   }, []);
 
   const formattedClock = React.useMemo(() => {
-    const options: Intl.DateTimeFormatOptions = {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: settings.timeFormat === '12h',
-    };
-    return currentTime.toLocaleTimeString(settings.language === 'ar' ? 'ar-EG' : settings.language, options);
+    return formatAppTime(currentTime, settings.timeFormat, settings.language);
   }, [currentTime, settings.timeFormat, settings.language]);
 
   const formattedDate = React.useMemo(() => {

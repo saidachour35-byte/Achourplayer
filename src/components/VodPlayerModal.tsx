@@ -32,6 +32,7 @@ import {
 import { VodItem, SeriesEpisode } from '../types';
 import { pushBackHandler, BackPriority, parseTVKeyEvent, setTVFocus, getCurrentTVFocus, clearTVFocus, isTVOrLowEndDevice, markLongPressModalOpened, isLongPressModalGraceActive, isSafeBackdropClick } from '../utils/tvNavigation';
 import { useI18n } from '../utils/i18n';
+import { formatAppTime } from '../utils/timeFormat';
 import { formatLanguageLabel } from '../utils/mediaTracks';
 import { getPlatformUrl, isNativeApp, isMobileDevice, isTVDevice } from '../utils/platform';
 import { createUnifiedHlsConfig, resolveUnifiedStreamUrls, buildUnifiedNativeHeaders } from '../utils/hlsConfig';
@@ -301,20 +302,11 @@ export const VodPlayerModal: React.FC<VodPlayerModalProps> = ({
 
   const formatTimeHHMM = (d: any) => {
     if (!d) return '';
-    const dateObj = new Date(d);
-    if (isNaN(dateObj.getTime())) return String(d);
-    return dateObj.toLocaleTimeString(settings?.language === 'ar' ? 'ar-EG' : settings?.language || [], {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: settings?.timeFormat === '12h'
-    });
+    const formatted = formatAppTime(d, settings?.timeFormat, settings?.language);
+    return formatted || String(d);
   };
 
-  const formattedClockTime = liveClock.toLocaleTimeString(settings?.language === 'ar' ? 'ar-EG' : settings?.language || [], {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: settings?.timeFormat === '12h'
-  });
+  const formattedClockTime = formatAppTime(liveClock, settings?.timeFormat, settings?.language);
 
   const formattedClockDate = liveClock.toLocaleDateString(settings?.language === 'ar' ? 'ar-EG' : settings?.language || [], {
     weekday: 'short',

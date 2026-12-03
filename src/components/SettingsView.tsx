@@ -18,6 +18,7 @@ import {
 } from '../utils/players';
 import { AppSettings, Language, TimeFormat, ViewMode, VodSortBy, PosterSize, Playlist, LiveBarSize } from '../types';
 import { useI18n } from '../utils/i18n';
+import { formatAppTime } from '../utils/timeFormat';
 import { getPlatformUrl } from '../utils/platform';
 import DesignSubViewContent, { DesignSubViewId } from './DesignSubViews';
 import { xtreamFetch } from '../utils/iptv';
@@ -25,6 +26,12 @@ import axios from 'axios';
 import { collection, query, where, getDocs, doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db, sanitizeForFirestore } from '../lib/firebase';
 import { ExtractionService } from '../utils/extractionService';
+import {
+  getCategoriesByPlaylistAndType,
+  getPlaylistExtractionStatus,
+  repairMisclassifiedM3ULiveChannels
+} from '../lib/db';
+import { StreamingM3UParser } from '../utils/streamScanner';
 import {
   clearWatchHistoryByType,
   getLastWatchedChannel,
@@ -122,19 +129,11 @@ const SettingsTimePreview = React.memo(({
   }, []);
 
   const preview12 = useMemo(() => {
-    return now.toLocaleTimeString(language === 'ar' ? 'ar-EG' : language, {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
+    return formatAppTime(now, '12h', language);
   }, [now, language]);
 
   const preview24 = useMemo(() => {
-    return now.toLocaleTimeString(language === 'ar' ? 'ar-EG' : language, {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
+    return formatAppTime(now, '24h', language);
   }, [now, language]);
 
   const items: Array<{ format: TimeFormat; label: string; preview: string }> = [
@@ -546,74 +545,169 @@ export default function SettingsView({ onBack, settings, onUpdateSettings, userI
     return list;
   }, [settings.externalPlayers]);
 
+  const catFetchIdRef = useRef(0);
+
+  const sanitizeDbCategories = (rawCats: any[]): { category_id: string; category_name: string }[] => {
+    const seen = new Set<string>();
+    const out: { category_id: string; category_name: string }[] = [];
+    for (const c of rawCats || []) {
+      if (!c) continue;
+      const cid = String(c.category_id || c.id || '').trim();
+      const cname = String(c.category_name || c.name || '').trim();
+      if (!cid || !cname) continue;
+      const cidLower = cid.toLowerCase();
+      const cnameLower = cname.toLowerCase();
+      if (cid === '__all__' || cidLower === 'favorites' || (cidLower === 'uncategorized' && cnameLower === 'uncategorized')) {
+        continue;
+      }
+      if (seen.has(cid)) continue;
+      seen.add(cid);
+      out.push({ category_id: cid, category_name: cname });
+    }
+    return out;
+  };
+
   const fetchCategories = async (type: 'live' | 'movie' | 'series') => {
+    const fetchId = ++catFetchIdRef.current;
     setCatLoading(true);
     setCategories([]);
     try {
       let p: any = null;
-      if (settings.activePlaylistId && db) {
-        try {
-          const docSnap = await getDoc(doc(db, 'playlists', settings.activePlaylistId));
-          if (docSnap.exists()) {
-            p = { id: docSnap.id, ...docSnap.data() };
+      let localList: Playlist[] = [];
+      try {
+        const rawLocal = localStorage.getItem('achour_local_playlists');
+        localList = rawLocal ? JSON.parse(rawLocal) : [];
+      } catch (e) {
+        console.warn('Could not parse local playlists', e);
+      }
+
+      if (settings.activePlaylistId) {
+        const localFound = localList.find(pl => pl.id === settings.activePlaylistId);
+        if (localFound) {
+          p = localFound;
+        } else if (db) {
+          try {
+            const docSnap = await getDoc(doc(db, 'playlists', settings.activePlaylistId));
+            if (docSnap.exists()) {
+              p = { id: docSnap.id, ...docSnap.data() };
+            }
+          } catch (e) {
+            console.warn('Could not fetch active playlist doc', e);
           }
-        } catch (e) {
-          console.warn('Could not fetch active playlist doc', e);
         }
       }
 
       if (!p) {
-        try {
-          const rawLocal = localStorage.getItem('achour_local_playlists');
-          const localList: Playlist[] = rawLocal ? JSON.parse(rawLocal) : [];
-          const found = localList.find(pl => pl.id === settings.activePlaylistId);
-          if (found) {
-            p = found;
-          } else if (db) {
+        if (localList.length > 0) {
+          p = localList[0];
+        } else if (db && userId) {
+          try {
             const q = query(collection(db, 'playlists'), where('userId', '==', userId));
             const snapshot = await getDocs(q);
             if (!snapshot.empty) {
               p = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() };
             }
+          } catch (e) {
+            console.warn('Could not query playlists', e);
           }
-        } catch (e) {
-          console.warn('Could not query playlists', e);
         }
       }
 
-      if (p) {
-        let xHost = p.url || '';
-        let xUser = p.username || '';
-        let xPass = p.password || '';
-        if (p.url && (!xUser || !xPass)) {
-          try {
-            const u = new URL(p.url.startsWith('http') ? p.url : 'http://' + p.url);
-            const userParam = u.searchParams.get('username');
-            const passParam = u.searchParams.get('password');
-            if (userParam && passParam) {
-              xUser = userParam;
-              xPass = passParam;
-              xHost = u.origin;
-            }
-          } catch (e) {}
-        }
+      if (fetchId !== catFetchIdRef.current) return;
 
-        if (p.type === 'xtream' || (xUser && xPass)) {
-          const host = xHost.trim().replace(/\/+$/, '').replace(/\/(player_api|get|index)\.php.*$/i, '').replace(/\/c\/?$/i, '').replace(/\?.*$/, '');
-          let action = 'get_live_categories';
-          if (type === 'movie') action = 'get_vod_categories';
-          if (type === 'series') action = 'get_series_categories';
+      const effectivePlaylistId = String(p?.id || settings.activePlaylistId || '').trim();
+      if (!effectivePlaylistId) {
+        setCategories([]);
+        return;
+      }
 
-          const res = await xtreamFetch(host, xUser, xPass, action);
-          if (res.ok && res.rawList && res.rawList.length > 0) {
-            setCategories(res.rawList.map((c: any) => ({
-              category_id: String(c.category_id || c.id || c.name || Math.random()),
-              category_name: String(c.category_name || c.name || 'Unnamed Category')
-            })));
-            return;
+      let xHost = p?.url || '';
+      let xUser = p?.username || '';
+      let xPass = p?.password || '';
+      if (p?.url && (!xUser || !xPass)) {
+        try {
+          const u = new URL(p.url.startsWith('http') ? p.url : 'http://' + p.url);
+          const userParam = u.searchParams.get('username');
+          const passParam = u.searchParams.get('password');
+          if (userParam && passParam) {
+            xUser = userParam;
+            xPass = passParam;
+            xHost = u.origin;
           }
+        } catch (e) {}
+      }
+
+      const isXtream = Boolean(p && (p.type === 'xtream' || (xUser && xPass)));
+
+      // Ensure cached M3U playlists have live broadcast categories repaired before reading from IndexedDB
+      if (p && !isXtream && p.type !== 'stalker') {
+        await repairMisclassifiedM3ULiveChannels(effectivePlaylistId);
+        if (fetchId !== catFetchIdRef.current) return;
+      }
+
+      // 1. Primary source of truth: real categories stored by type for this playlistId in IndexedDB
+      const dbCats = sanitizeDbCategories(await getCategoriesByPlaylistAndType(effectivePlaylistId, type));
+      if (fetchId !== catFetchIdRef.current) return;
+
+      if (dbCats.length > 0) {
+        setCategories(dbCats);
+        return;
+      }
+
+      // 2. Check extraction status so already-extracted playlists with 0 categories of `type`
+      //    (e.g. Live-only M3U in Hide Movies / Hide Series) stay strictly empty.
+      const extStatus = await getPlaylistExtractionStatus(effectivePlaylistId);
+      if (fetchId !== catFetchIdRef.current) return;
+
+      const typeExtractedInDb = Boolean(
+        extStatus &&
+        (extStatus.stage === 'completed' ||
+          extStatus.completedTypes?.includes(type) ||
+          (type === 'live' && extStatus.liveReady) ||
+          (type === 'movie' && extStatus.movieReady) ||
+          (type === 'series' && extStatus.seriesReady))
+      );
+
+      if (isXtream) {
+        if (typeExtractedInDb) {
+          setCategories([]);
+          return;
+        }
+        const host = xHost.trim().replace(/\/+$/, '').replace(/\/(player_api|get|index)\.php.*$/i, '').replace(/\/c\/?$/i, '').replace(/\?.*$/, '');
+        let action = 'get_live_categories';
+        if (type === 'movie') action = 'get_vod_categories';
+        if (type === 'series') action = 'get_series_categories';
+
+        const res = await xtreamFetch(host, xUser, xPass, action);
+        if (fetchId !== catFetchIdRef.current) return;
+        if (res.ok && res.rawList && res.rawList.length > 0) {
+          setCategories(sanitizeDbCategories(res.rawList.map((c: any) => ({
+            category_id: String(c.category_id || c.id || c.name || ''),
+            category_name: String(c.category_name || c.name || 'Unnamed Category')
+          }))));
+          return;
+        }
+        setCategories([]);
+        return;
+      }
+
+      if (p && p.type !== 'stalker') {
+        if (typeExtractedInDb || extStatus?.categoriesReady) {
+          setCategories([]);
+          return;
         }
 
+        // Also check if DB already contains categories under any other type for this playlist
+        const otherTypes = (['live', 'movie', 'series'] as const).filter(t => t !== type);
+        const otherCats = await Promise.all(otherTypes.map(t => getCategoriesByPlaylistAndType(effectivePlaylistId, t)));
+        if (fetchId !== catFetchIdRef.current) return;
+        if (otherCats.some(list => sanitizeDbCategories(list).length > 0)) {
+          setCategories([]);
+          return;
+        }
+
+        // Only if the M3U playlist has NOT been extracted into IndexedDB yet:
+        // classify entries via StreamingM3UParser (stream-level classification, never group-name keywords)
         let rawContent = p.m3uContent || '';
         if (!rawContent && p.url?.startsWith('local_file://')) {
           const fileName = p.url.replace('local_file://', '');
@@ -631,42 +725,43 @@ export default function SettingsView({ onBack, settings, onUpdateSettings, userI
             } catch (e) {}
           }
         }
+        if (fetchId !== catFetchIdRef.current) return;
 
         if (rawContent) {
-          const groupTitleMatches = rawContent.match(/group-title="([^"]+)"/g) || [];
-          const extGrpMatches = rawContent.match(/#EXTGRP:(.+)/g) || [];
-
-          const titles = [
-            ...groupTitleMatches.map((m: string) => m.replace(/group-title="|"/g, '').trim()),
-            ...extGrpMatches.map((m: string) => m.replace('#EXTGRP:', '').trim())
-          ].filter(Boolean);
-
-          if (titles.length > 0) {
-            const uniqueGroups = Array.from(new Set(titles));
-            const filteredGroups = uniqueGroups.filter(g => {
-              const lower = g.toLowerCase();
-              if (type === 'movie') {
-                return lower.includes('movie') || lower.includes('film') || lower.includes('vod') || lower.includes('cinema') || g.includes('أفلام') || g.includes('افلام') || g.includes('فيلم');
-              } else if (type === 'series') {
-                return lower.includes('serie') || lower.includes('show') || lower.includes('season') || g.includes('مسلسل') || g.includes('مسلسلات') || g.includes('دراما');
-              } else {
-                return !lower.includes('vod') && !lower.includes('film') && !lower.includes('movie') && !lower.includes('serie') && !g.includes('أفلام') && !g.includes('مسلسلات');
+          const parser = new StreamingM3UParser(2500, 0);
+          const parsedCats: { category_id: string; category_name: string }[] = [];
+          const seenCatIds = new Set<string>();
+          const collectCats = (batch: any) => {
+            const cats = batch?.newCategories || [];
+            for (let i = 0; i < cats.length; i++) {
+              const c = cats[i];
+              if (c && c.type === type && c.category_name) {
+                const cid = String(c.category_id || c.category_name).trim();
+                const cname = String(c.category_name).trim();
+                if (cid && cname && cid !== '__all__' && cid.toLowerCase() !== 'favorites' && !seenCatIds.has(cid)) {
+                  seenCatIds.add(cid);
+                  parsedCats.push({ category_id: cid, category_name: cname });
+                }
               }
-            });
-
-            const targetList = filteredGroups.length > 0 ? filteredGroups : uniqueGroups;
-            setCategories(targetList.map(name => ({ category_id: name, category_name: name })));
-            return;
-          }
+            }
+          };
+          parser.feedChunk(rawContent, collectCats);
+          parser.finish(collectCats);
+          setCategories(parsedCats);
+          return;
         }
       }
 
       setCategories([]);
     } catch (err) {
       console.error('Error fetching categories in SettingsView:', err);
-      setCategories([]);
+      if (fetchId === catFetchIdRef.current) {
+        setCategories([]);
+      }
     } finally {
-      setCatLoading(false);
+      if (fetchId === catFetchIdRef.current) {
+        setCatLoading(false);
+      }
     }
   };
 

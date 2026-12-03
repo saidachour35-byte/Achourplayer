@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Monitor, X, Tv, Film, Eye, EyeOff, Radio, ChevronLeft, ChevronRight, Star, Play, Pause, RotateCcw, RotateCw, Languages, Subtitles, Check } from 'lucide-react';
 import { AppSettings } from '../types';
 import { useI18n } from '../utils/i18n';
+import { formatAppTime } from '../utils/timeFormat';
 import { isSafeBackdropClick } from '../utils/tvNavigation';
 
 interface TvPreviewModalProps {
@@ -165,11 +166,7 @@ export const TvPreviewModal: React.FC<TvPreviewModalProps> = ({
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
-  const formattedClock = now.toLocaleTimeString(settings.language === 'ar' ? 'ar-EG' : settings.language, {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: settings.timeFormat === '12h'
-  });
+  const formattedClock = formatAppTime(now, settings.timeFormat, settings.language);
   const formattedDate = now.toLocaleDateString(settings.language === 'ar' ? 'ar-EG' : settings.language, {
     day: '2-digit',
     month: '2-digit',
