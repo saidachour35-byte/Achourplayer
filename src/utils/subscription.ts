@@ -146,7 +146,7 @@ export const fetchLiveSubscriptionExpiry = async (
 
   if (playlist.type === 'stalker' && (playlist.url || playlist.portal) && playlist.macAddress) {
     try {
-      const auth = await authenticateStalkerPortal(playlist.url || playlist.portal || '', playlist.macAddress, false);
+      const auth = await authenticateStalkerPortal(playlist.url || playlist.portal || '', playlist.macAddress, true);
       return auth.expDate || null;
     } catch {
       return null;
