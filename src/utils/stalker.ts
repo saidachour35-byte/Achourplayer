@@ -907,6 +907,7 @@ const STALKER_EXPIRY_KEYS = [
   'status_expire',
   'expire',
   'tariff_expired',
+  'tariff_expired_date',
   'valid_until',
   'end_time'
 ] as const;
