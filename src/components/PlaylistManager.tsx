@@ -504,10 +504,7 @@ export default function PlaylistManager({ userId, settings, onUpdateSettings, on
       // 4. Sync expiry & Firestore strictly in background without blocking extraction or UI
       (async () => {
         try {
-          const liveExp = await Promise.race([
-            fetchLiveSubscriptionExpiry(localItem),
-            new Promise<null>(res => setTimeout(() => res(null), 4000))
-          ]);
+          const liveExp = await fetchLiveSubscriptionExpiry(localItem);
           if (liveExp !== null && liveExp !== undefined) {
             playlistPayload.expDate = liveExp;
             try {
