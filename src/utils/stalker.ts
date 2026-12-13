@@ -933,7 +933,23 @@ export const extractStalkerExpiryDate = (payload: any): string | null => {
         if (candidate) return candidate;
       }
     }
+    }
+
+  // Some Stalker portals return the subscription expiry inside the phone field.
+  for (const container of containers) {
+    const phoneValue = container.phone;
+    if (typeof phoneValue === 'string') {
+      const trimmed = phoneValue.trim();
+      const hasDatePattern =
+        /\b(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})\b/.test(trimmed);
+
+      if (hasDatePattern) {
+        const candidate = parseStalkerExpiryCandidate(trimmed);
+        if (candidate) return candidate;
+      }
+    }
   }
+
   return null;
 };
 
