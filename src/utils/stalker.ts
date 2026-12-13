@@ -893,61 +893,45 @@ export const parseStalkerExpiryCandidate = (raw: unknown): string | null => {
 
   return null;
 };
-
 const STALKER_EXPIRY_KEYS = [
-  'expire_billing_date',
   'end_date',
-  'expiry_date',
-  'expire_date',
-  'billing_expire_date',
-  'subscription_end',
-  'account_expires',
-  'date_end',
   'exp_date',
-  'status_expire',
-  'expire',
-  'tariff_expired',
-  'tariff_expired_date',
-  'valid_until',
-  'end_time'
+  'expire_date',
+  'expire_billing_date',
+  'tariff_expired_date'
 ] as const;
+
+const looksLikeExpiryValue = (value: unknown): boolean => {
+  const str = String(value ?? '').trim();
+
+  return (
+    str.length > 0 &&
+    str.toLowerCase() !== 'null' &&
+    !str.startsWith('0000') &&
+    str !== '0'
+  );
+};
 
 export const extractStalkerExpiryDate = (payload: any): string | null => {
   if (!payload || typeof payload !== 'object') return null;
-  const containers = [
-    payload,
-    payload.account,
-    payload.account_info,
-    payload.user,
-    payload.user_info,
-    payload.tariff,
-    payload.subscription,
-    payload.info,
-    payload.data
-  ].filter((obj) => obj && typeof obj === 'object' && !Array.isArray(obj));
 
-  for (const container of containers) {
-    for (const key of STALKER_EXPIRY_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(container, key)) {
-        const candidate = parseStalkerExpiryCandidate(container[key]);
-        if (candidate) return candidate;
-      }
-    }
-    }
+  for (const key of STALKER_EXPIRY_KEYS) {
+    const value = payload[key];
 
-  // Some Stalker portals return the subscription expiry inside the phone field.
-  for (const container of containers) {
-    const phoneValue = container.phone;
-    if (typeof phoneValue === 'string') {
-      const trimmed = phoneValue.trim();
-      const hasDatePattern =
-        /\b(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})\b/.test(trimmed);
-
-      if (hasDatePattern) {
-        const candidate = parseStalkerExpiryCandidate(trimmed);
-        if (candidate) return candidate;
-      }
+    if (looksLikeExpiryValue(value)) {
+      return String(value).trim();
     }
+  }
+
+  const phone = payload.phone;
+
+  if (
+    phone !== undefined &&
+    phone !== null &&
+    looksLikeExpiryValue(phone) &&
+    /\d{4}|\d{1,2}[./-]\d{1,2}/.test(String(phone))
+  ) {
+    return String(phone).trim();
   }
 
   return null;
