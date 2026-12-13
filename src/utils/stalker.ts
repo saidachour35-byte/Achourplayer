@@ -565,7 +565,7 @@ async function nativeExecuteRequest(
   timeoutMs: number,
   signal?: AbortSignal,
   cookieSessionKey?: string
-): Promise<{ status: number; text: string; data?: any }> {
+): Promise<{ status: number; text: string; data?: any; url?: string }> {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
   // CapacitorHttp on Android native executes via OkHttp and preserves Cookie & User-Agent headers
@@ -607,7 +607,7 @@ async function nativeExecuteRequest(
       } else if (capRes.data !== null && capRes.data !== undefined) {
         text = JSON.stringify(capRes.data);
       }
-      return { status, text, data: typeof capRes.data === 'object' ? capRes.data : undefined };
+      return { status, text, data: typeof capRes.data === 'object' ? capRes.data : undefined, url: typeof capRes.url === 'string' ? capRes.url : undefined };
     } catch (err: any) {
       if (err?.name === 'AbortError' || signal?.aborted) throw err;
       // If CapacitorHttp threw, fall through to fetch
@@ -622,7 +622,7 @@ async function nativeExecuteRequest(
   try {
     const res = await fetch(targetUrl, { signal: controller.signal, headers });
     const text = await res.text();
-    return { status: res.status, text };
+    return { status: res.status, text, url: res.url };
   } finally {
     clearTimeout(timeoutId);
     signal?.removeEventListener('abort', onAbort);
@@ -705,7 +705,7 @@ export async function stalkerRequest(
       const targetUrl = `${endpoint}${endpoint.includes('?') ? '&' : '?'}${qs}`;
 
       try {
-        const { status, text, data } = await nativeExecuteRequest(targetUrl, buildHeaders(), timeoutMs, signal, cookieSessionKey);
+        const { status, text, data, url: responseUrl } = await nativeExecuteRequest(targetUrl, buildHeaders(), timeoutMs, signal, cookieSessionKey);
         if ((status === 401 || isStalkerAuthFailureText(text)) && canRetryAuth) {
           const fresh = await authenticateStalkerPortal(cleanPortal, cleanMac, true, signal);
           if (fresh.ok && fresh.token) {
@@ -714,7 +714,9 @@ export async function stalkerRequest(
         }
         const parsed = (data && typeof data === 'object') ? data : parseJsonLenient(text);
         if (status >= 200 && status < 300 && parsed !== null) {
-          nativeEndpointCache.set(cacheEpKey, endpoint);
+          const landedUrl = responseUrl || targetUrl;
+const resolvedEndpoint = landedUrl.split('?')[0].replace(/\/+$/, '');
+nativeEndpointCache.set(cacheEpKey, resolvedEndpoint || endpoint);
           return parsed;
         }
         if (getStatusPriority(status) > getStatusPriority(lastStatus)) {
