@@ -282,15 +282,16 @@ export default function PlaylistManager({ userId, settings, onUpdateSettings, on
       }
 
       // Background non-blocking expiration date hydration
-      if (p.type === 'stalker' && (p.url || p.portal) && p.macAddress && !p.expDate) {
-  try {
-    const exp = await fetchLiveSubscriptionExpiry(p);
-    if (exp !== null && exp !== undefined && String(exp).trim() !== '') {
-      return { ...p, expDate: exp };
-    }
-  } catch {}
-}
+      
       Promise.all(deduped.map(async (p) => {
+                if (p.type === 'stalker' && (p.url || p.portal) && p.macAddress && !p.expDate) {
+          try {
+            const exp = await fetchLiveSubscriptionExpiry(p);
+            if (exp !== null && exp !== undefined && String(exp).trim() !== '') {
+              return { ...p, expDate: exp };
+            }
+          } catch {}
+        }
         if (p.type === 'xtream' && p.url && p.username && p.password && !p.expDate) {
           try {
             const fetchUrl = getPlatformUrl('xtream', p.url, {
