@@ -284,7 +284,7 @@ export default function PlaylistManager({ userId, settings, onUpdateSettings, on
       // Background non-blocking expiration date hydration
       
       Promise.all(deduped.map(async (p) => {
-                if (p.type === 'stalker' && (p.url || p.portal) && p.macAddress && !p.expDate) {
+                if (p.type === 'stalker' && (p.url || p.portal) && p.macAddress && !parseExpiryDate(p.expDate, settings.language).hasDate) {
           try {
             const exp = await fetchLiveSubscriptionExpiry(p);
             if (exp !== null && exp !== undefined && String(exp).trim() !== '') {
