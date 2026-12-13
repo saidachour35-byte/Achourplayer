@@ -903,35 +903,51 @@ const STALKER_EXPIRY_KEYS = [
 
 const looksLikeExpiryValue = (value: unknown): boolean => {
   const str = String(value ?? '').trim();
-
-  return (
-    str.length > 0 &&
+  return str.length > 0 &&
     str.toLowerCase() !== 'null' &&
     !str.startsWith('0000') &&
-    str !== '0'
-  );
+    str !== '0';
 };
 
 export const extractStalkerExpiryDate = (payload: any): string | null => {
   if (!payload || typeof payload !== 'object') return null;
 
-  for (const key of STALKER_EXPIRY_KEYS) {
-    const value = payload[key];
+  const containers = [
+    payload,
+    payload.account,
+    payload.account_info,
+    payload.user,
+    payload.user_info,
+    payload.tariff,
+    payload.subscription,
+    payload.info,
+    payload.data
+  ].filter(
+    obj => obj && typeof obj === 'object' && !Array.isArray(obj)
+  );
 
-    if (looksLikeExpiryValue(value)) {
-      return String(value).trim();
+  for (const container of containers) {
+    for (const key of STALKER_EXPIRY_KEYS) {
+      const value = container[key];
+
+      if (looksLikeExpiryValue(value)) {
+        const candidate = parseStalkerExpiryCandidate(value);
+        if (candidate) return candidate;
+      }
     }
   }
 
-  const phone = payload.phone;
+  for (const container of containers) {
+    const phone = String(container.phone ?? '').trim();
 
-  if (
-    phone !== undefined &&
-    phone !== null &&
-    looksLikeExpiryValue(phone) &&
-    /\d{4}|\d{1,2}[./-]\d{1,2}/.test(String(phone))
-  ) {
-    return String(phone).trim();
+    const match = phone.match(
+      /\b(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})\b/
+    );
+
+    if (match) {
+      const candidate = parseStalkerExpiryCandidate(match[0]);
+      if (candidate) return candidate;
+    }
   }
 
   return null;
